@@ -12,7 +12,8 @@ A failed test tells an engineer that a measurement fell outside an expected rang
 
 ### Current implementation
 
-Only the initial ASP.NET Core Web API scaffold has been created and successfully built. It includes the template's sample WeatherForecast controller and a development OpenAPI document. The sample endpoint returns generated weather data.
+- **AiTestLab.Api** is an ASP.NET Core Web API scaffold with a sample WeatherForecast controller and an OpenAPI document available in development.
+- **AiTestLab.Domain** is an independent .NET 10 class library with no project or package references. Domain entities and business rules are not yet implemented. See [Domain architecture](docs/domain-architecture.md) for dependency rules.
 
 ### Planned features (not yet implemented)
 
