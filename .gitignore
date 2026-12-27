@@ -1,0 +1,58 @@
+# Exclude .NET build outputs and intermediate compilation files.
+[Bb]in/
+[Oo]bj/
+artifacts/
+*.binlog
+
+# Keep test results and code coverage reports out of version control.
+TestResults/
+*.coverage
+*.coveragexml
+coverage.cobertura.xml
+
+# Exclude Visual Studio caches and per-user project and solution settings.
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.rsuser
+
+# Keep shared VS Code tasks, launch profiles, recommendations, and snippets.
+# Exclude local workspace settings, history, and workspace definitions.
+.vscode/*
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+.history/
+*.code-workspace
+
+# Exclude temporary files, backups, and diagnostic logs.
+*.tmp
+*.temp
+*.bak
+*.log
+*~
+
+# Keep local environment values private while allowing a sample file.
+.env
+.env.*
+!.env.example
+
+# Exclude local configuration overrides while keeping standard appsettings files.
+appsettings.Local.json
+appsettings.*.Local.json
+appsettings.local.json
+appsettings.*.local.json
+NuGet.Local.Config
+
+# Exclude local secrets, credential stores, private keys, and certificate bundles.
+.secrets/
+secrets.json
+credentials.json
+.credentials
+*.key
+*.pem
+*.pfx
+*.p12
