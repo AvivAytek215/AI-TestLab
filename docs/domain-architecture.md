@@ -1,10 +1,18 @@
 # Domain architecture
 
-`AiTestLab.Domain` is a .NET 10 class library for the business concepts and rules of industrial test analysis. It currently contains no domain types. The `Entities/` directory is reserved for future entities.
+`AiTestLab.Domain` is a .NET 10 class library for the business concepts and rules of industrial test analysis.
+
+## Measurements
+
+Each `Measurement` represents one observation. It receives a new identifier even when another observation has identical data. Its properties are read-only. The type and unit are trimmed and must contain text. The reading must be finite.
+
+Each measurement requires a `MeasurementRange` expressed in the same unit. This immutable value object defines finite, inclusive bounds. Equal bounds accept a single value.
+
+A reading outside the limits is valid diagnostic data. For example, a 5.2 V reading with limits of 4.9 V and 5.1 V retains its original value. The entity computes `IsWithinRange` through `AllowedRange.Contains(Value)`, which returns `false` for this reading.
 
 ## Responsibilities
 
-The Domain layer will define what makes a test run or measurement valid and which changes are allowed. These rules should apply consistently whether data comes from a CSV import or an API request.
+The Domain layer validates measurements. Future test run rules belong here as well. These rules should apply consistently whether data comes from a CSV import or an API request.
 
 For example, a rule about whether a completed test run can accept more measurements belongs in Domain. Parsing a CSV row, returning an HTTP response, and saving the result belong outside it.
 
