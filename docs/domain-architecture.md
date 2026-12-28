@@ -2,6 +2,14 @@
 
 `AiTestLab.Domain` is a .NET 10 class library for the business concepts and rules of industrial test analysis.
 
+## Test runs
+
+`TestRun` is the aggregate root for a single test of a device. It generates its own identifier, trims the required device identifier, and preserves the supplied start time and offset.
+
+Callers add observations through `AddMeasurement`. The run exposes a live, read-only view in insertion order. Each measurement ID may appear only once per run. Separate observations with identical values are valid.
+
+An empty run is unsuccessful. Each `Measurement` evaluates its reading against its own `MeasurementRange`. The run succeeds only when every recorded measurement passes and at least one exists. Adding a failed reading makes the run unsuccessful, even if later readings pass.
+
 ## Measurements
 
 Each `Measurement` represents one observation. It receives a new identifier even when another observation has identical data. Its properties are read-only. The type and unit are trimmed and must contain text. The reading must be finite.
@@ -12,9 +20,9 @@ A reading outside the limits is valid diagnostic data. For example, a 5.2 V read
 
 ## Responsibilities
 
-The Domain layer validates measurements. Future test run rules belong here as well. These rules should apply consistently whether data comes from a CSV import or an API request.
+The Domain layer validates measurements and enforces test run rules. These rules should apply consistently whether data comes from a CSV import or an API request.
 
-For example, a rule about whether a completed test run can accept more measurements belongs in Domain. Parsing a CSV row, returning an HTTP response, and saving the result belong outside it.
+Parsing a CSV row, returning an HTTP response, and saving the result belong outside it.
 
 ## Dependency rules
 
