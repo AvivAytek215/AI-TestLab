@@ -2,11 +2,17 @@
 
 ## Current implementation
 
-`AiTestLab.Application` is an empty .NET 10 class library. Its only project reference is `AiTestLab.Domain`, and it has no external package dependencies. The API does not yet call this layer. No use cases, services, data contracts, or persistence code are implemented.
+`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API does not yet call this layer.
+
+### Create a test run
+
+`CreateTestRunService.Execute(deviceId, startedAt)` returns a new, empty `TestRun` in memory on every call. The service does not persist the run.
+
+The service passes both arguments directly to the domain constructor. The constructor generates the run ID, trims the device identifier, and preserves the supplied start time and offset. A null device identifier raises `ArgumentNullException`. An empty or whitespace-only identifier raises `ArgumentException`. Both exceptions reach the caller unchanged.
 
 ## Responsibilities and dependencies
 
-The Application layer will coordinate the steps of a use case. The [Domain layer](domain-architecture.md) owns the business rules that determine whether a measurement is valid and whether a test run succeeds.
+The Application layer coordinates the steps of a use case. The [Domain layer](domain-architecture.md) owns the business rules that determine whether a measurement is valid and whether a test run succeeds.
 
 - Application may reference Domain. Domain must remain independent of Application.
 - The API may call Application in the future. Application must remain independent of controllers, HTTP types, and API configuration.
