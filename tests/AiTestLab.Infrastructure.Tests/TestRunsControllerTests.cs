@@ -8,6 +8,7 @@ using AiTestLab.Api.Controllers;
 using AiTestLab.Application.Abstractions;
 using AiTestLab.Application.UseCases;
 using AiTestLab.Domain.Entities;
+using AiTestLab.Domain.ValueObjects;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -178,9 +179,92 @@ public class TestRunsControllerTests
         Assert.Equal(2, measurements[1].GetProperty("allowedRange").GetProperty("max").GetDouble());
     }
 
+    /// <summary>An empty run returns the complete summary with an empty deviation array.</summary>
+    [Fact]
+    public async Task GetAnalysis_EmptyRunReturnsZeroSummary()
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var created = await client.PostAsJsonAsync(Route, Request);
+        var run = await created.Content.ReadFromJsonAsync<CreateTestRunResponse>();
+        Assert.NotNull(run);
+
+        using var response = await client.GetAsync($"{Route}/{run.Id}/analysis");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var expected = JsonSerializer.SerializeToElement(new
+        {
+            testRunId = run.Id, totalMeasurements = 0, passedMeasurements = 0, failedMeasurements = 0,
+            passRatePercentage = 0, hasMeasurements = false, isSuccessful = false, deviations = Array.Empty<object>()
+        });
+        Assert.True(JsonElement.DeepEquals(expected, await response.Content.ReadFromJsonAsync<JsonElement>()));
+    }
+
+    /// <summary>Passing and mixed runs expose the exact summary and deviation fields in insertion order.</summary>
+    [Theory]
+    [InlineData(4, true, "None", 0, 0)]
+    [InlineData(3, false, "BelowMinimum", 1, 50)]
+    [InlineData(8, false, "AboveMaximum", 2, 100)]
+    public async Task GetAnalysis_ReturnsOrderedDeviations(
+        double value, bool passed, string direction, double distance, double percentage)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var run = new TestRun("Sensor", DateTimeOffset.UnixEpoch);
+        var first = new Measurement("Voltage", 5, "V", new MeasurementRange(4, 6));
+        var second = new Measurement("Current", value, "A", new MeasurementRange(4, 6));
+        run.AddMeasurement(first);
+        run.AddMeasurement(second);
+        await app.Services.GetRequiredService<ITestRunRepository>().AddAsync(run);
+
+        using var response = await client.GetAsync($"{Route}/{run.Id}/analysis");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var expected = JsonSerializer.SerializeToElement(new
+        {
+            testRunId = run.Id, totalMeasurements = 2, passedMeasurements = passed ? 2 : 1,
+            failedMeasurements = passed ? 0 : 1, passRatePercentage = passed ? 100 : 50,
+            hasMeasurements = true, isSuccessful = passed,
+            deviations = new[]
+            {
+                new
+                {
+                    measurementId = first.Id, type = "Voltage", unit = "V", isWithinRange = true,
+                    direction = "None", absoluteDeviation = 0d, deviationPercentage = 0d
+                },
+                new
+                {
+                    measurementId = second.Id, type = "Current", unit = "A", isWithinRange = passed,
+                    direction, absoluteDeviation = distance, deviationPercentage = percentage
+                }
+            }
+        });
+        Assert.True(JsonElement.DeepEquals(expected, await response.Content.ReadFromJsonAsync<JsonElement>()));
+    }
+
+    /// <summary>Undefined percentages and overflowing distances remain explicit JSON nulls.</summary>
+    [Fact]
+    public async Task GetAnalysis_PreservesNullMetrics()
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var run = new TestRun("Sensor", DateTimeOffset.UnixEpoch);
+        run.AddMeasurement(new Measurement("Voltage", 3, "V", new MeasurementRange(5, 5)));
+        run.AddMeasurement(new Measurement("Voltage", double.MaxValue, "V",
+            new MeasurementRange(-double.MaxValue, -double.MaxValue / 2)));
+        await app.Services.GetRequiredService<ITestRunRepository>().AddAsync(run);
+
+        using var response = await client.GetAsync($"{Route}/{run.Id}/analysis");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var deviations = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deviations");
+        Assert.Equal(2, deviations[0].GetProperty("absoluteDeviation").GetDouble());
+        Assert.Equal(JsonValueKind.Null, deviations[0].GetProperty("deviationPercentage").ValueKind);
+        Assert.Equal(JsonValueKind.Null, deviations[1].GetProperty("absoluteDeviation").ValueKind);
+        Assert.Equal(300, deviations[1].GetProperty("deviationPercentage").GetDouble(), 10);
+    }
+
     /// <summary>Missing runs and unrelated nested paths keep their 404 status.</summary>
     [Theory]
     [InlineData("a5a5f49e-47f8-4ca4-b9d5-4f7263368520")]
+    [InlineData("a5a5f49e-47f8-4ca4-b9d5-4f7263368520/analysis")]
     [InlineData("unrelated/path")]
     public async Task Get_ReturnsNotFound(string path)
     {
@@ -192,6 +276,7 @@ public class TestRunsControllerTests
 
     /// <summary>The controller reports malformed identifiers under the id field.</summary>
     [Theory]
+    [InlineData("not-a-guid/analysis")]
     [InlineData("not-a-guid")]
     [InlineData("123/")]
     public async Task Get_InvalidGuidReturnsValidationProblem(string path)
@@ -295,18 +380,19 @@ public class TestRunsControllerTests
 
     /// <summary>Aborting a lookup or measurement request cancels the repository operation.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ClientCancellationReachesRepository(bool postMeasurement)
+    [InlineData("")]
+    [InlineData("/analysis")]
+    [InlineData("/measurements")]
+    public async Task ClientCancellationReachesRepository(string suffix)
     {
         var repository = new PendingOperation();
         await using var app = await StartApiAsync(repository);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var source = new CancellationTokenSource();
         var timeout = TimeSpan.FromSeconds(10);
-        var path = $"{Route}/{Guid.NewGuid()}";
-        var pending = postMeasurement
-            ? client.PostAsJsonAsync($"{path}/measurements", Reading, source.Token)
+        var path = $"{Route}/{Guid.NewGuid()}{suffix}";
+        var pending = suffix == "/measurements"
+            ? client.PostAsJsonAsync(path, Reading, source.Token)
             : client.GetAsync(path, source.Token);
         var token = await repository.Started.Task.WaitAsync(timeout);
         Assert.True(token.CanBeCanceled);
@@ -353,7 +439,8 @@ public class TestRunsControllerTests
 
     private static TestRunsController CreateController(CancellationToken token) =>
         new(new CreateTestRunService(new FailingRepository()), new GetTestRunService(new FailingRepository()),
-            new AddMeasurementService(new FailingRepository()))
+            new AddMeasurementService(new FailingRepository()), new TestRunAnalysisService(),
+            new MeasurementDeviationAnalysisService())
         {
             ControllerContext = new ControllerContext
             {

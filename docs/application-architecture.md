@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers the creation, retrieval and measurement recording services as scoped, so each HTTP request gets its own instance when needed.
+`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers the creation, retrieval, measurement recording and analysis services as scoped, so each HTTP request gets its own instance when needed.
 
 ### Create a test run
 
@@ -31,6 +31,10 @@ The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The se
 `MeasurementDeviationAnalysisService.Execute` reads a snapshot in insertion order. Readings that pass `Measurement.IsWithinRange` have direction `None` and both deviations are zero, including an exact match to a zero-width range. For `BelowMinimum` or `AboveMaximum`, the absolute deviation is the distance to the violated limit in the original unit. The unrounded percentage is `100 * distance / (max - min)`.
 
 Outside the range, zero width makes the percentage undefined (`null`). Each metric independently returns `null` on overflow or underflow to zero. Rescaling can preserve a finite percentage even if the distance or width overflows. Results never contain NaN or infinity.
+
+### Retrieve run analysis
+
+`GET /api/testruns/{id}/analysis` forwards request cancellation to `GetTestRunService` and passes the same snapshot to both analysis services. HTTP 200 includes the summary and ordered `deviations`. The response maps directions to strings (`None`, `BelowMinimum`, `AboveMaximum`) and preserves null metrics. A malformed GUID returns a 400 validation problem under `id`. A missing run returns 404.
 
 ### Test run repository contract
 

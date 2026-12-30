@@ -16,6 +16,8 @@ public static class TestRunServiceCollectionExtensions
         services.AddScoped<CreateTestRunService>();
         services.AddScoped<GetTestRunService>();
         services.AddScoped<AddMeasurementService>();
+        services.AddScoped<TestRunAnalysisService>();
+        services.AddScoped<MeasurementDeviationAnalysisService>();
         return services;
     }
 }

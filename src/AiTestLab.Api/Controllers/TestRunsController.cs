@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AiTestLab.Api.Controllers;
 
-/// <summary>Handles HTTP requests to create and retrieve test runs and record measurements.</summary>
+/// <summary>Handles HTTP requests to create, retrieve and analyze runs and record measurements.</summary>
 [ApiController]
 [Route("api/testruns")]
 public sealed class TestRunsController : ControllerBase
@@ -13,17 +13,24 @@ public sealed class TestRunsController : ControllerBase
     private readonly CreateTestRunService _createService;
     private readonly GetTestRunService _getService;
     private readonly AddMeasurementService _measurementService;
+    private readonly TestRunAnalysisService _analysisService;
+    private readonly MeasurementDeviationAnalysisService _deviationService;
 
     /// <summary>Initializes the controller with the test run services.</summary>
     /// <param name="service">The service that creates and stores test runs.</param>
     /// <param name="getService">The service that retrieves stored runs.</param>
     /// <param name="measurementService">The service that records measurements.</param>
+    /// <param name="analysisService">Summarizes the captured run.</param>
+    /// <param name="deviationService">Evaluates each reading against its limits.</param>
     public TestRunsController(
-        CreateTestRunService service, GetTestRunService getService, AddMeasurementService measurementService)
+        CreateTestRunService service, GetTestRunService getService, AddMeasurementService measurementService,
+        TestRunAnalysisService analysisService, MeasurementDeviationAnalysisService deviationService)
     {
         _createService = service;
         _getService = getService;
         _measurementService = measurementService;
+        _analysisService = analysisService;
+        _deviationService = deviationService;
     }
 
     /// <summary>Creates a test run for the specified device and start time.</summary>
@@ -94,6 +101,38 @@ public sealed class TestRunsController : ControllerBase
         return Ok(new TestRunDetailsResponse(
             run.Id, run.DeviceId, run.StartedAt, run.HasMeasurements, run.IsSuccessful,
             run.Measurements.Select(ToResponse).ToArray()));
+    }
+
+    /// <summary>Retrieves the summary and ordered measurement deviations for one run snapshot.</summary>
+    /// <param name="id">The test run GUID supplied in the route.</param>
+    /// <returns>The analysis, a validation problem for an invalid GUID, or 404 for a missing run.</returns>
+    [HttpGet("{id}/analysis")]
+    [ProducesResponseType<TestRunAnalysisResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<TestRunAnalysisResponse>> GetAnalysis(string id)
+    {
+        if (!Guid.TryParse(id, out var runId))
+        {
+            ModelState.AddModelError(nameof(id), "The test run identifier must be a valid GUID.");
+            return ValidationProblem(ModelState);
+        }
+
+        var snapshot = await _getService.ExecuteAsync(runId, HttpContext.RequestAborted);
+        if (snapshot is null)
+            return NotFound();
+
+        var summary = _analysisService.Execute(snapshot);
+        var deviations = _deviationService.Execute(snapshot)
+            .Select(item => new MeasurementDeviationResponse(
+                item.MeasurementId, item.Type, item.Unit, item.IsWithinRange,
+                item.Direction.ToString(), item.AbsoluteDeviation, item.DeviationPercentage))
+            .ToList().AsReadOnly();
+
+        return Ok(new TestRunAnalysisResponse(
+            summary.TestRunId, summary.TotalMeasurements, summary.PassedMeasurements,
+            summary.FailedMeasurements, summary.PassRatePercentage, summary.HasMeasurements,
+            summary.IsSuccessful, deviations));
     }
 
     private static AddMeasurementResponse ToResponse(Measurement measurement) =>
