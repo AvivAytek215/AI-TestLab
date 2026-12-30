@@ -4,21 +4,25 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AiTestLab.Api.Controllers;
 
-/// <summary>Handles HTTP requests to create and retrieve test runs.</summary>
+/// <summary>Handles HTTP requests to create and retrieve test runs and record measurements.</summary>
 [ApiController]
 [Route("api/testruns")]
 public sealed class TestRunsController : ControllerBase
 {
     private readonly CreateTestRunService _createService;
     private readonly GetTestRunService _getService;
+    private readonly AddMeasurementService _measurementService;
 
     /// <summary>Initializes the controller with the test run services.</summary>
     /// <param name="service">The service that creates and stores test runs.</param>
     /// <param name="getService">The service that retrieves stored runs.</param>
-    public TestRunsController(CreateTestRunService service, GetTestRunService getService)
+    /// <param name="measurementService">The service that records measurements.</param>
+    public TestRunsController(
+        CreateTestRunService service, GetTestRunService getService, AddMeasurementService measurementService)
     {
         _createService = service;
         _getService = getService;
+        _measurementService = measurementService;
     }
 
     /// <summary>Creates a test run for the specified device and start time.</summary>
@@ -42,6 +46,30 @@ public sealed class TestRunsController : ControllerBase
             ModelState.AddModelError("deviceId", "A non-blank device identifier is required.");
             return ValidationProblem(ModelState);
         }
+    }
+
+    /// <summary>Records a reading on an existing run, including readings outside the allowed range.</summary>
+    /// <param name="id">The test run identifier.</param>
+    /// <param name="request">The reading, unit and inclusive limits.</param>
+    /// <returns>The recorded measurement, a validation problem or a missing run response.</returns>
+    [HttpPost("{id}/measurements")]
+    [ProducesResponseType<AddMeasurementResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<AddMeasurementResponse>> AddMeasurement(
+        [FromRoute] Guid id, [FromBody] AddMeasurementRequest request)
+    {
+        var measurement = await _measurementService.ExecuteAsync(
+            id, request.Type, request.Value, request.Unit, request.AllowedMin, request.AllowedMax,
+            HttpContext.RequestAborted);
+        if (measurement is null)
+            return NotFound();
+
+        var range = measurement.AllowedRange;
+        var response = new AddMeasurementResponse(
+            measurement.Id, measurement.Type, measurement.Value, measurement.Unit,
+            new MeasurementRangeResponse(range.Min, range.Max), measurement.IsWithinRange);
+        return StatusCode(StatusCodes.Status201Created, response);
     }
 
     /// <summary>Retrieves a stored test run by its identifier.</summary>

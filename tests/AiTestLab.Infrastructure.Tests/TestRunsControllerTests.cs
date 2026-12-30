@@ -17,7 +17,7 @@ using Xunit;
 
 namespace AiTestLab.Infrastructure.Tests;
 
-/// <summary>Exercises test run creation and retrieval through MVC and at the repository boundary.</summary>
+/// <summary>Exercises test run creation, retrieval and measurement recording through MVC and at the repository boundary.</summary>
 public class TestRunsControllerTests
 {
     private const string Route = "/api/testruns";
@@ -25,6 +25,11 @@ public class TestRunsControllerTests
     {
         DeviceId = "  Sensor A  ",
         StartedAt = new DateTimeOffset(2026, 1, 5, 9, 30, 0, TimeSpan.FromHours(2))
+    };
+
+    private static readonly AddMeasurementRequest Reading = new()
+    {
+        Type = " Voltage ", Value = 5, Unit = " V ", AllowedMin = 4, AllowedMax = 6
     };
 
     private static async Task<WebApplication> StartApiAsync(ITestRunRepository? repository = null)
@@ -156,16 +161,107 @@ public class TestRunsControllerTests
         Assert.NotEmpty(problem.Errors["id"]);
     }
 
-    /// <summary>Aborting an active HTTP request cancels the underlying lookup.</summary>
-    [Fact]
-    public async Task Get_ClientCancellationReachesRepository()
+    /// <summary>The response describes the persisted reading, including failed readings.</summary>
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(7, false)]
+    public async Task PostMeasurement_ReturnsStoredReading(double value, bool withinRange)
     {
-        var repository = new PendingLookup();
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var created = await client.PostAsJsonAsync(Route, Request);
+        var run = await created.Content.ReadFromJsonAsync<CreateTestRunResponse>();
+        Assert.NotNull(run);
+
+        using var response = await client.PostAsJsonAsync($"{Route}/{run.Id}/measurements",
+            new { Reading.Type, value, Reading.Unit, Reading.AllowedMin, Reading.AllowedMax });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Null(response.Headers.Location);
+        var body = await response.Content.ReadFromJsonAsync<AddMeasurementResponse>();
+        Assert.NotNull(body);
+        var stored = await app.Services.GetRequiredService<ITestRunRepository>().GetByIdAsync(run.Id);
+        Assert.NotNull(stored);
+        var reading = Assert.Single(stored.Measurements);
+        Assert.NotEqual(Guid.Empty, reading.Id);
+        Assert.Equal(value, reading.Value);
+        Assert.Equal(new AddMeasurementResponse(reading.Id, "Voltage", value, "V",
+            new MeasurementRangeResponse(4, 6), withinRange), body);
+    }
+
+    /// <summary>Invalid requests cannot append a measurement or silently substitute zero.</summary>
+    [Theory]
+    [InlineData("{")]
+    [InlineData("""{"value":0,"unit":"V","allowedMin":0,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","unit":"V","allowedMin":0,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":0,"allowedMin":0,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":0,"unit":"V","allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":0,"unit":"V","allowedMin":0}""")]
+    [InlineData("""{"type":" ","value":0,"unit":"V","allowedMin":0,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":0,"unit":" ","allowedMin":0,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":0,"unit":"V","allowedMin":1,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":1e400,"unit":"V","allowedMin":0,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":0,"unit":"V","allowedMin":-1e400,"allowedMax":0}""")]
+    [InlineData("""{"type":"A","value":0,"unit":"V","allowedMin":0,"allowedMax":1e400}""")]
+    [InlineData("""{"type":"A","value":"NaN","unit":"V","allowedMin":0,"allowedMax":0}""")]
+    public async Task PostMeasurement_InvalidInputReturnsValidationProblem(string json)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var run = new TestRun("Sensor", DateTimeOffset.UnixEpoch);
+        await app.Services.GetRequiredService<ITestRunRepository>().AddAsync(run);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var response = await client.PostAsync($"{Route}/{run.Id}/measurements", content);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.NotEmpty(problem.Errors);
+        Assert.Empty(run.Measurements);
+    }
+
+    /// <summary>Malformed identifiers and unknown runs produce distinct client errors.</summary>
+    [Fact]
+    public async Task PostMeasurement_DistinguishesInvalidAndMissingRuns()
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var invalid = await client.PostAsJsonAsync($"{Route}/invalid/measurements", Reading);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        var problem = await invalid.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.NotEmpty(problem.Errors["id"]);
+
+        using var missing = await client.PostAsJsonAsync($"{Route}/{Guid.NewGuid()}/measurements", Reading);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    /// <summary>A repository argument error reaches the HTTP host even when its parameter matches a field.</summary>
+    [Fact]
+    public async Task PostMeasurement_PropagatesRepositoryFailure()
+    {
+        await using var app = await StartApiAsync(new FailingRepository());
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.PostAsJsonAsync($"{Route}/{Guid.NewGuid()}/measurements", Reading);
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+    }
+
+    /// <summary>Aborting a lookup or measurement request cancels the repository operation.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClientCancellationReachesRepository(bool postMeasurement)
+    {
+        var repository = new PendingOperation();
         await using var app = await StartApiAsync(repository);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var source = new CancellationTokenSource();
         var timeout = TimeSpan.FromSeconds(10);
-        var pending = client.GetAsync($"{Route}/{Guid.NewGuid()}", source.Token);
+        var path = $"{Route}/{Guid.NewGuid()}";
+        var pending = postMeasurement
+            ? client.PostAsJsonAsync($"{path}/measurements", Reading, source.Token)
+            : client.GetAsync(path, source.Token);
         var token = await repository.Started.Task.WaitAsync(timeout);
         Assert.True(token.CanBeCanceled);
         source.Cancel();
@@ -175,18 +271,21 @@ public class TestRunsControllerTests
         Assert.True(token.IsCancellationRequested);
     }
 
-    private sealed class PendingLookup : ITestRunRepository
+    private sealed class PendingOperation : ITestRunRepository
     {
         /// <inheritdoc />
         public Task<TResult?> MutateAsync<TResult>(
             Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
-            where TResult : class => throw new NotSupportedException();
+            where TResult : class => WaitAsync<TResult>(cancellationToken);
 
         internal TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <inheritdoc />
-        public async Task<TestRun?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+        public Task<TestRun?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+            WaitAsync<TestRun>(cancellationToken);
+
+        private async Task<TResult?> WaitAsync<TResult>(CancellationToken cancellationToken) where TResult : class
         {
             Started.SetResult(cancellationToken);
             try
@@ -207,7 +306,8 @@ public class TestRunsControllerTests
     }
 
     private static TestRunsController CreateController(CancellationToken token) =>
-        new(new CreateTestRunService(new FailingRepository()), new GetTestRunService(new FailingRepository()))
+        new(new CreateTestRunService(new FailingRepository()), new GetTestRunService(new FailingRepository()),
+            new AddMeasurementService(new FailingRepository()))
         {
             ControllerContext = new ControllerContext
             {
@@ -220,7 +320,7 @@ public class TestRunsControllerTests
         /// <inheritdoc />
         public Task<TResult?> MutateAsync<TResult>(
             Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
-            where TResult : class => throw new NotSupportedException();
+            where TResult : class => throw new ArgumentException("Storage rejected the change.", "value");
 
         /// <inheritdoc />
         public Task AddAsync(TestRun testRun, CancellationToken cancellationToken = default)

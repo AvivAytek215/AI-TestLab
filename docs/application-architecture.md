@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers `CreateTestRunService` as scoped, so each HTTP request gets its own instance when needed.
+`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers the test run services as scoped, so each HTTP request gets its own instance when needed.
 
 ### Create a test run
 
@@ -18,7 +18,9 @@ The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The se
 
 ### Add a measurement
 
-`AddMeasurementService.ExecuteAsync` submits a synchronous callback to `MutateAsync`. Missing runs return `null` before measurement validation. For an existing run the callback constructs the range and measurement, checks cancellation, calls `TestRun.AddMeasurement` and returns the appended measurement. Domain validation and duplicate ID errors propagate. An out-of-range reading is recorded and makes the run unsuccessful. This use case has no HTTP endpoint.
+`AddMeasurementService.ExecuteAsync` submits a synchronous callback to `MutateAsync`. Missing runs return `null` before measurement validation. For an existing run the callback constructs the range and measurement, checks cancellation, calls `TestRun.AddMeasurement` and returns the appended measurement. Domain validation and duplicate ID errors propagate. An out-of-range reading is recorded and makes the run unsuccessful.
+
+`POST /api/testruns/{id}/measurements` requires `type`, `value`, `unit`, `allowedMin` and `allowedMax`. MVC returns HTTP 400 validation problems for malformed GUIDs, missing fields, blank names or units, non-finite numbers and reversed limits before calling the service. The controller forwards request cancellation and lets storage failures propagate. A missing run returns 404. Success returns 201 with the measurement ID, normalized type and unit, value, `allowedRange` (min and max) and `isWithinRange`, without a Location header. The response uses the returned measurement and never enumerates the live run.
 
 ### Test run repository contract
 
