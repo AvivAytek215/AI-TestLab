@@ -2,9 +2,11 @@
 
 ## Current implementation
 
-`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers `CreateTestRunService` as scoped, so each HTTP request gets its own instance when needed. No endpoint calls it yet.
+`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers `CreateTestRunService` as scoped, so each HTTP request gets its own instance when needed.
 
 ### Create a test run
+
+The API accepts `POST /api/testruns` with required JSON fields `deviceId` and `startedAt` (an ISO 8601 timestamp with an offset). It forwards request cancellation to the service. Success returns HTTP 201 with only `id`, `deviceId`, and `startedAt`. There is no retrieval endpoint or `Location` header yet. Missing fields, malformed JSON, invalid timestamps, and blank device identifiers produce HTTP 400 validation problem details.
 
 `CreateTestRunService` receives an `ITestRunRepository` through its constructor. Each call to `ExecuteAsync(deviceId, startedAt, cancellationToken)` creates an empty `TestRun` and awaits `AddAsync` with the supplied token. The service returns that same run only after the save succeeds. Repository failures and cancellation propagate to the caller.
 
