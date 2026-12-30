@@ -1,5 +1,6 @@
 using AiTestLab.Api.Contracts;
 using AiTestLab.Application.UseCases;
+using AiTestLab.Domain.Entities;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AiTestLab.Api.Controllers;
@@ -65,24 +66,20 @@ public sealed class TestRunsController : ControllerBase
         if (measurement is null)
             return NotFound();
 
-        var range = measurement.AllowedRange;
-        var response = new AddMeasurementResponse(
-            measurement.Id, measurement.Type, measurement.Value, measurement.Unit,
-            new MeasurementRangeResponse(range.Min, range.Max), measurement.IsWithinRange);
-        return StatusCode(StatusCodes.Status201Created, response);
+        return StatusCode(StatusCodes.Status201Created, ToResponse(measurement));
     }
 
-    /// <summary>Retrieves a stored test run by its identifier.</summary>
+    /// <summary>Retrieves the run details, aggregate evaluation and ordered measurements.</summary>
     /// <param name="id">The test run GUID supplied in the route.</param>
     /// <returns>The run details, or a problem response if the lookup fails.</returns>
     /// <response code="200">The run was found.</response>
     /// <response code="400">The identifier is not a GUID.</response>
     /// <response code="404">No run has this identifier.</response>
     [HttpGet("{id}")]
-    [ProducesResponseType<CreateTestRunResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<TestRunDetailsResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<CreateTestRunResponse>> GetById(string id)
+    public async Task<ActionResult<TestRunDetailsResponse>> GetById(string id)
     {
         if (!Guid.TryParse(id, out var runId))
         {
@@ -94,6 +91,13 @@ public sealed class TestRunsController : ControllerBase
         if (run is null)
             return NotFound();
 
-        return Ok(new CreateTestRunResponse(run.Id, run.DeviceId, run.StartedAt));
+        return Ok(new TestRunDetailsResponse(
+            run.Id, run.DeviceId, run.StartedAt, run.HasMeasurements, run.IsSuccessful,
+            run.Measurements.Select(ToResponse).ToArray()));
     }
+
+    private static AddMeasurementResponse ToResponse(Measurement measurement) =>
+        new(measurement.Id, measurement.Type, measurement.Value, measurement.Unit,
+            new MeasurementRangeResponse(measurement.AllowedRange.Min, measurement.AllowedRange.Max),
+            measurement.IsWithinRange);
 }

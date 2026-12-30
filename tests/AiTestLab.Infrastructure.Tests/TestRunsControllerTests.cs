@@ -115,7 +115,7 @@ public class TestRunsControllerTests
         Assert.Equal("testRun", error.ParamName);
     }
 
-    /// <summary>A subsequent request retrieves the same representation returned by creation.</summary>
+    /// <summary>An empty run retains its creation fields and has no successful result.</summary>
     [Fact]
     public async Task Get_AfterPostReturnsStoredDetails()
     {
@@ -129,7 +129,53 @@ public class TestRunsControllerTests
         using var response = await client.GetAsync($"{Route}/{saved.GetProperty("id").GetGuid()}");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.True(JsonElement.DeepEquals(saved, await response.Content.ReadFromJsonAsync<JsonElement>()));
+        var details = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var expected = JsonSerializer.SerializeToElement(new
+        {
+            id = saved.GetProperty("id"),
+            deviceId = saved.GetProperty("deviceId"),
+            startedAt = saved.GetProperty("startedAt"),
+            hasMeasurements = false,
+            isSuccessful = false,
+            measurements = Array.Empty<object>()
+        });
+        Assert.True(JsonElement.DeepEquals(expected, details));
+    }
+
+    /// <summary>GET preserves insertion order and reflects both passing and mixed results.</summary>
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public async Task Get_ReturnsOrderedMeasurementsAndEvaluation(double secondValue, bool successful)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var created = await client.PostAsJsonAsync(Route, Request);
+        var run = await created.Content.ReadFromJsonAsync<CreateTestRunResponse>();
+        Assert.NotNull(run);
+        var path = $"{Route}/{run.Id}";
+        using var first = await client.PostAsJsonAsync($"{path}/measurements", Reading);
+        using var second = await client.PostAsJsonAsync($"{path}/measurements",
+            new { type = "Current", value = secondValue, unit = "A", allowedMin = 0, allowedMax = 2 });
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
+        var voltage = await first.Content.ReadFromJsonAsync<JsonElement>();
+        var current = await second.Content.ReadFromJsonAsync<JsonElement>();
+
+        using var response = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var details = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(details.GetProperty("hasMeasurements").GetBoolean());
+        Assert.Equal(successful, details.GetProperty("isSuccessful").GetBoolean());
+        var measurements = details.GetProperty("measurements");
+        Assert.Equal(2, measurements.GetArrayLength());
+        Assert.True(JsonElement.DeepEquals(voltage, measurements[0]));
+        Assert.True(JsonElement.DeepEquals(current, measurements[1]));
+        Assert.Equal(successful, measurements[1].GetProperty("isWithinRange").GetBoolean());
+        Assert.Equal(new[] { "allowedRange", "id", "isWithinRange", "type", "unit", "value" },
+            measurements[1].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(0, measurements[1].GetProperty("allowedRange").GetProperty("min").GetDouble());
+        Assert.Equal(2, measurements[1].GetProperty("allowedRange").GetProperty("max").GetDouble());
     }
 
     /// <summary>Missing runs and unrelated nested paths keep their 404 status.</summary>

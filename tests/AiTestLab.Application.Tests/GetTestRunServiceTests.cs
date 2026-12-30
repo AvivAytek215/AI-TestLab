@@ -15,7 +15,7 @@ public class GetTestRunServiceTests
 
     /// <summary>The repository receives the requested ID and original cancellation token.</summary>
     [Fact]
-    public async Task ExecuteAsync_ForwardsArgumentsAndReturnsStoredRun()
+    public async Task ExecuteAsync_ForwardsArgumentsAndReturnsSnapshot()
     {
         var run = new TestRun("A", DateTimeOffset.UnixEpoch);
         using var source = new CancellationTokenSource();
@@ -26,7 +26,10 @@ public class GetTestRunServiceTests
             return Task.FromResult<TestRun?>(run);
         }));
 
-        Assert.Same(run, await service.ExecuteAsync(run.Id, source.Token));
+        var snapshot = await service.ExecuteAsync(run.Id, source.Token);
+        Assert.NotNull(snapshot);
+        Assert.Equal(run.Id, snapshot.Id);
+        Assert.Empty(snapshot.Measurements);
     }
 
     /// <summary>A missing run remains a null result.</summary>
@@ -59,13 +62,17 @@ public class GetTestRunServiceTests
     private sealed class LookupRepository(Func<Guid, CancellationToken, Task<TestRun?>> lookup) : ITestRunRepository
     {
         /// <inheritdoc />
-        public Task<TResult?> MutateAsync<TResult>(
+        public async Task<TResult?> MutateAsync<TResult>(
             Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
-            where TResult : class => throw new NotSupportedException();
+            where TResult : class
+        {
+            var run = await lookup(id, cancellationToken);
+            return run is null ? null : mutation(run);
+        }
 
         /// <inheritdoc />
         public Task<TestRun?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
-            lookup(id, cancellationToken);
+            throw new NotSupportedException();
 
         /// <inheritdoc />
         public Task AddAsync(TestRun testRun, CancellationToken cancellationToken = default) =>

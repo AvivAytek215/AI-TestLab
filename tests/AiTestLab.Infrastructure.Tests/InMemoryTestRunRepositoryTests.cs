@@ -209,7 +209,33 @@ public class InMemoryTestRunRepositoryTests
         Assert.Null(await _repository.GetByIdAsync(_run.Id));
     }
 
-    private async Task WhileRunIsBusyAsync(Func<Task> probe)
+    /// <summary>A read waits for the active writer and retains its result after a later append.</summary>
+    [Fact]
+    public async Task GetTestRun_WaitsForWriterAndDetachesMeasurements()
+    {
+        var service = new GetTestRunService(_repository);
+        var first = new Measurement("Voltage", 5, "V", new MeasurementRange(4, 6));
+        Task<TestRunSnapshot?>? pending = null;
+        await WhileRunIsBusyAsync(() =>
+        {
+            pending = service.ExecuteAsync(_run.Id);
+            Assert.False(pending.IsCompleted);
+            return Task.CompletedTask;
+        }, run => run.AddMeasurement(first));
+
+        var snapshot = await pending!.WaitAsync(Timeout);
+        Assert.NotNull(snapshot);
+        await new AddMeasurementService(_repository).ExecuteAsync(_run.Id, "Voltage", 7, "V", 4, 6);
+        Assert.True(snapshot.HasMeasurements);
+        Assert.True(snapshot.IsSuccessful);
+        Assert.Same(first, Assert.Single(snapshot.Measurements));
+        var latest = await service.ExecuteAsync(_run.Id);
+        Assert.NotNull(latest);
+        Assert.False(latest.IsSuccessful);
+        Assert.Equal(2, latest.Measurements.Count);
+    }
+
+    private async Task WhileRunIsBusyAsync(Func<Task> probe, Action<TestRun>? beforeRelease = null)
     {
         await _repository.AddAsync(_run);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -219,6 +245,7 @@ public class InMemoryTestRunRepositoryTests
             entered.SetResult();
             if (!release.Wait(Timeout + Timeout))
                 throw new TimeoutException("The test did not release the active mutation.");
+            beforeRelease?.Invoke(run);
             return run.DeviceId;
         }));
 

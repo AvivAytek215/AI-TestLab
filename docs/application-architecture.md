@@ -14,7 +14,7 @@ The service passes the device identifier and start time directly to the domain c
 
 ### Retrieve a test run
 
-The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The service forwards the ID and request cancellation token to `ITestRunRepository.GetByIdAsync`. A match returns HTTP 200 with the same fields as creation. An unknown GUID returns 404. The controller parses the route value with `Guid.TryParse`. A malformed identifier returns HTTP 400 with a validation error under `id` before the service is called.
+The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The service forwards request cancellation to `MutateAsync` and uses its synchronous callback for a read. It captures the Domain properties `HasMeasurements` and `IsSuccessful` and copies the ordered list of immutable measurements before releasing access. The API maps this snapshot to `TestRunDetailsResponse` outside the callback. HTTP 200 includes the creation fields plus `hasMeasurements`, `isSuccessful` and `measurements` in insertion order using the measurement POST response shape. Empty runs have two false flags and an empty array. An unknown GUID returns 404. The controller parses the route value with `Guid.TryParse`. A malformed identifier returns HTTP 400 with a validation error under `id` before the service is called.
 
 ### Add a measurement
 
