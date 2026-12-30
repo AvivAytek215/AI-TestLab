@@ -17,7 +17,7 @@ using Xunit;
 
 namespace AiTestLab.Infrastructure.Tests;
 
-/// <summary>Exercises test run creation through MVC and at the repository boundary.</summary>
+/// <summary>Exercises test run creation and retrieval through MVC and at the repository boundary.</summary>
 public class TestRunsControllerTests
 {
     private const string Route = "/api/testruns";
@@ -27,11 +27,13 @@ public class TestRunsControllerTests
         StartedAt = new DateTimeOffset(2026, 1, 5, 9, 30, 0, TimeSpan.FromHours(2))
     };
 
-    private static async Task<WebApplication> StartApiAsync()
+    private static async Task<WebApplication> StartApiAsync(ITestRunRepository? repository = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.Services.AddTestRunServices();
+        if (repository is not null)
+            builder.Services.AddSingleton(repository);
         builder.Services.AddControllers().AddApplicationPart(typeof(TestRunsController).Assembly);
         var app = builder.Build();
         app.MapControllers();
@@ -108,8 +110,99 @@ public class TestRunsControllerTests
         Assert.Equal("testRun", error.ParamName);
     }
 
+    /// <summary>A subsequent request retrieves the same representation returned by creation.</summary>
+    [Fact]
+    public async Task Get_AfterPostReturnsStoredDetails()
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var created = await client.PostAsJsonAsync(Route, Request);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.Null(created.Headers.Location);
+        var saved = await created.Content.ReadFromJsonAsync<JsonElement>();
+
+        using var response = await client.GetAsync($"{Route}/{saved.GetProperty("id").GetGuid()}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(JsonElement.DeepEquals(saved, await response.Content.ReadFromJsonAsync<JsonElement>()));
+    }
+
+    /// <summary>Missing runs and unrelated nested paths keep their 404 status.</summary>
+    [Theory]
+    [InlineData("a5a5f49e-47f8-4ca4-b9d5-4f7263368520")]
+    [InlineData("unrelated/path")]
+    public async Task Get_ReturnsNotFound(string path)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.GetAsync($"{Route}/{path}");
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    /// <summary>The controller reports malformed identifiers under the id field.</summary>
+    [Theory]
+    [InlineData("not-a-guid")]
+    [InlineData("123/")]
+    public async Task Get_InvalidGuidReturnsValidationProblem(string path)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.GetAsync($"{Route}/{path}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.Equal(400, problem.Status);
+        Assert.NotEmpty(problem.Errors["id"]);
+    }
+
+    /// <summary>Aborting an active HTTP request cancels the underlying lookup.</summary>
+    [Fact]
+    public async Task Get_ClientCancellationReachesRepository()
+    {
+        var repository = new PendingLookup();
+        await using var app = await StartApiAsync(repository);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var source = new CancellationTokenSource();
+        var timeout = TimeSpan.FromSeconds(10);
+        var pending = client.GetAsync($"{Route}/{Guid.NewGuid()}", source.Token);
+        var token = await repository.Started.Task.WaitAsync(timeout);
+        Assert.True(token.CanBeCanceled);
+        source.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        await repository.Canceled.Task.WaitAsync(timeout);
+        Assert.True(token.IsCancellationRequested);
+    }
+
+    private sealed class PendingLookup : ITestRunRepository
+    {
+        internal TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <inheritdoc />
+        public async Task<TestRun?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+        {
+            Started.SetResult(cancellationToken);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
+                return null;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                Canceled.TrySetResult();
+                throw;
+            }
+        }
+
+        /// <inheritdoc />
+        public Task AddAsync(TestRun testRun, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
     private static TestRunsController CreateController(CancellationToken token) =>
-        new(new CreateTestRunService(new FailingRepository()))
+        new(new CreateTestRunService(new FailingRepository()), new GetTestRunService(new FailingRepository()))
         {
             ControllerContext = new ControllerContext
             {

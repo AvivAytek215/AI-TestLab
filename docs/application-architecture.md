@@ -6,11 +6,15 @@
 
 ### Create a test run
 
-The API accepts `POST /api/testruns` with required JSON fields `deviceId` and `startedAt` (an ISO 8601 timestamp with an offset). It forwards request cancellation to the service. Success returns HTTP 201 with only `id`, `deviceId`, and `startedAt`. There is no retrieval endpoint or `Location` header yet. Missing fields, malformed JSON, invalid timestamps, and blank device identifiers produce HTTP 400 validation problem details.
+The API accepts `POST /api/testruns` with required JSON fields `deviceId` and `startedAt` (an ISO 8601 timestamp with an offset). It forwards request cancellation to the service. Success returns HTTP 201 with only `id`, `deviceId`, and `startedAt`. The POST response omits the `Location` header. Missing fields, malformed JSON, invalid timestamps, and blank device identifiers produce HTTP 400 validation problem details.
 
 `CreateTestRunService` receives an `ITestRunRepository` through its constructor. Each call to `ExecuteAsync(deviceId, startedAt, cancellationToken)` creates an empty `TestRun` and awaits `AddAsync` with the supplied token. The service returns that same run only after the save succeeds. Repository failures and cancellation propagate to the caller.
 
 The service passes the device identifier and start time directly to the domain constructor. The constructor generates the run ID, trims the device identifier, and preserves the supplied start time and offset. A null device identifier raises `ArgumentNullException`. An empty or whitespace-only identifier raises `ArgumentException`. Both exceptions reach the caller unchanged.
+
+### Retrieve a test run
+
+The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The service forwards the ID and request cancellation token to `ITestRunRepository.GetByIdAsync`. A match returns HTTP 200 with the same fields as creation. An unknown GUID returns 404. The controller parses the route value with `Guid.TryParse`. A malformed identifier returns HTTP 400 with a validation error under `id` before the service is called.
 
 ### Test run repository contract
 
