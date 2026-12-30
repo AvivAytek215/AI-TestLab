@@ -2,7 +2,7 @@
 
 ## In-memory repository (implemented)
 
-`InMemoryTestRunRepository` implements `ITestRunRepository` for temporary, process-local storage. Each instance owns a separate `ConcurrentDictionary<Guid, TestRun>`. Runs are lost when the instance is discarded or the process exits. The API does not yet use this repository.
+`InMemoryTestRunRepository` implements `ITestRunRepository` for temporary, process-local storage. Each instance owns a separate `ConcurrentDictionary<Guid, TestRun>`. The API registers this implementation as a singleton for `ITestRunRepository`. Requests handled by the same API host share its runs. Separate processes have independent stores, and restarting the host clears its data.
 
 `AddAsync` rejects null input and uses an atomic insertion to reject duplicate IDs without replacing existing entries. `GetByIdAsync` returns the stored reference or `null` if no matching run exists. Both methods check cancellation before accessing storage and return completed tasks on success.
 

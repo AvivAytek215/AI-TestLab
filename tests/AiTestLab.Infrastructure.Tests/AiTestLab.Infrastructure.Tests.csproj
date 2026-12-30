@@ -15,5 +15,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\AiTestLab.Infrastructure\AiTestLab.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\AiTestLab.Domain\AiTestLab.Domain.csproj" />
+    <ProjectReference Include="..\..\src\AiTestLab.Api\AiTestLab.Api.csproj" />
   </ItemGroup>
 </Project>

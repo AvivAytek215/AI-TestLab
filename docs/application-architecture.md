@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API does not yet call this layer.
+`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers `CreateTestRunService` as scoped, so each HTTP request gets its own instance when needed. No endpoint calls it yet.
 
 ### Create a test run
 
@@ -21,7 +21,7 @@ Storage durability depends on the injected repository. The [in-memory implementa
 The Application layer coordinates the steps of a use case. The [Domain layer](domain-architecture.md) owns the business rules that determine whether a measurement is valid and whether a test run succeeds.
 
 - Application may reference Domain. Domain must remain independent of Application.
-- The API may call Application in the future. Application must remain independent of controllers, HTTP types, and API configuration.
+- The API references Application. Application remains independent of controllers, HTTP types, and API configuration.
 - Keep storage and external service implementations outside Application. If a use case needs external data, Application can define an interface for that operation.
 
 ## Planned example: record a measurement
