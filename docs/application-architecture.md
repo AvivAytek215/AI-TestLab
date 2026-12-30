@@ -6,15 +6,15 @@
 
 ### Create a test run
 
-`CreateTestRunService.Execute(deviceId, startedAt)` returns a new, empty `TestRun` in memory on every call. The service does not persist the run.
+`CreateTestRunService` receives an `ITestRunRepository` through its constructor. Each call to `ExecuteAsync(deviceId, startedAt, cancellationToken)` creates an empty `TestRun` and awaits `AddAsync` with the supplied token. The service returns that same run only after the save succeeds. Repository failures and cancellation propagate to the caller.
 
-The service passes both arguments directly to the domain constructor. The constructor generates the run ID, trims the device identifier, and preserves the supplied start time and offset. A null device identifier raises `ArgumentNullException`. An empty or whitespace-only identifier raises `ArgumentException`. Both exceptions reach the caller unchanged.
+The service passes the device identifier and start time directly to the domain constructor. The constructor generates the run ID, trims the device identifier, and preserves the supplied start time and offset. A null device identifier raises `ArgumentNullException`. An empty or whitespace-only identifier raises `ArgumentException`. Both exceptions reach the caller unchanged.
 
 ### Test run repository contract
 
 `ITestRunRepository` defines two asynchronous operations. `AddAsync` adds a test run, and `GetByIdAsync` returns the matching run or `null` when none exists. Both accept an optional cancellation token.
 
-The repository has no implementation yet. `CreateTestRunService` does not use it, and test runs are not persisted.
+Storage durability depends on the injected repository. The [in-memory implementation](infrastructure-architecture.md) retains runs only for the lifetime of that repository instance. A successful save does not guarantee that data survives a process restart.
 
 ## Responsibilities and dependencies
 
