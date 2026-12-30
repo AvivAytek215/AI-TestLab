@@ -16,6 +16,12 @@ The service passes the device identifier and start time directly to the domain c
 
 The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The service forwards the ID and request cancellation token to `ITestRunRepository.GetByIdAsync`. A match returns HTTP 200 with the same fields as creation. An unknown GUID returns 404. The controller parses the route value with `Guid.TryParse`. A malformed identifier returns HTTP 400 with a validation error under `id` before the service is called.
 
+### Add a measurement
+
+`AddMeasurementService.ExecuteAsync` looks up the run by ID and returns `null` if it is missing. For an existing run, it constructs a `MeasurementRange` and a `Measurement`, calls `TestRun.AddMeasurement`, and returns the appended measurement. Domain validation applies. An out-of-range reading is recorded and makes the run unsuccessful.
+
+The in-memory repository returns the same mutable run instance, so subsequent lookups see the change without a separate save. This is temporary. PostgreSQL will require an explicit update or save strategy. Concurrent updates must be addressed before exposing this operation over HTTP.
+
 ### Test run repository contract
 
 `ITestRunRepository` defines two asynchronous operations. `AddAsync` adds a test run, and `GetByIdAsync` returns the matching run or `null` when none exists. Both accept an optional cancellation token.
@@ -29,12 +35,6 @@ The Application layer coordinates the steps of a use case. The [Domain layer](do
 - Application may reference Domain. Domain must remain independent of Application.
 - The API references Application. Application remains independent of controllers, HTTP types, and API configuration.
 - Keep storage and external service implementations outside Application. If a use case needs external data, Application can define an interface for that operation.
-
-## Planned example: record a measurement
-
-A future use case could obtain the target `TestRun`, construct a `MeasurementRange` and a `Measurement` from the supplied data, and call `TestRun.AddMeasurement`. The run would enforce measurement identity and calculate `IsSuccessful`. Application would report the outcome without duplicating those checks.
-
-An out-of-range reading illustrates the distinction. The use case can record the observation successfully even when the reading causes the test run to fail.
 
 ## Documentation
 
