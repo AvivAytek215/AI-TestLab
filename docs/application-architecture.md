@@ -26,6 +26,12 @@ The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The se
 
 `TestRunAnalysisService.Execute` summarizes an existing `TestRunSnapshot` without changing it or accessing storage. The immutable `TestRunAnalysisResult` includes the run ID, total, passed and failed counts based on `Measurement.IsWithinRange`, and the unrounded pass percentage (zero for an empty run). The service preserves `HasMeasurements` and `IsSuccessful` from the snapshot.
 
+### Analyze measurement deviations
+
+`MeasurementDeviationAnalysisService.Execute` reads a snapshot in insertion order. Readings that pass `Measurement.IsWithinRange` have direction `None` and both deviations are zero, including an exact match to a zero-width range. For `BelowMinimum` or `AboveMaximum`, the absolute deviation is the distance to the violated limit in the original unit. The unrounded percentage is `100 * distance / (max - min)`.
+
+Outside the range, zero width makes the percentage undefined (`null`). Each metric independently returns `null` on overflow or underflow to zero. Rescaling can preserve a finite percentage even if the distance or width overflows. Results never contain NaN or infinity.
+
 ### Test run repository contract
 
 `ITestRunRepository` accepts an optional cancellation token on each operation. `AddAsync` stores a new run. `GetByIdAsync` returns the matching run or `null`. `MutateAsync<TResult>` serializes callbacks for the same run and returns the callback's non-null reference result. A missing ID skips the callback and returns `null`.
