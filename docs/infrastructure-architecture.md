@@ -1,23 +1,24 @@
 # Infrastructure architecture
 
-## Current implementation
+## In-memory repository (implemented)
 
-`AiTestLab.Infrastructure` is an empty .NET 10 class library with no external packages. It contains no repository implementations, database access, service registrations, or AI integrations. The API remains independent.
+`InMemoryTestRunRepository` implements `ITestRunRepository` for temporary, process-local storage. Each instance owns a separate `ConcurrentDictionary<Guid, TestRun>`. Runs are lost when the instance is discarded or the process exits. The API does not yet use this repository.
+
+`AddAsync` rejects null input and uses an atomic insertion to reject duplicate IDs without replacing existing entries. `GetByIdAsync` returns the stored reference or `null` if no matching run exists. Both methods check cancellation before accessing storage and return completed tasks on success.
+
+Concurrent additions and lookups are safe. The repository stores mutable `TestRun` references without copying them. Adding a measurement to a retrieved run changes the same object seen by other callers. Callers must coordinate concurrent access to the run itself.
 
 ## Responsibilities and dependencies
 
-Infrastructure will implement storage operations behind contracts defined by the [Application layer](application-architecture.md). This keeps storage details separate from use cases and business rules.
+Infrastructure implements storage operations behind contracts defined by the [Application layer](application-architecture.md). This keeps storage details separate from use cases and business rules.
 
 - Infrastructure references Application for contracts such as `ITestRunRepository`.
 - Infrastructure references [Domain](domain-architecture.md) for the `TestRun` aggregate and its measurements. Domain retains responsibility for validation and test outcomes.
 - Neither Application nor Domain references Infrastructure. Changing the storage mechanism should leave both layers unchanged.
 
-## Planned repositories (not yet implemented)
+## PostgreSQL repository (planned)
 
-Both implementations will support adding a test run and looking it up by ID. Both operations will accept a cancellation token. A lookup will return `null` when no matching run exists.
-
-- **In-memory repository** will keep runs in process memory for local development and testing. Data will be lost when the process exits.
-- **PostgreSQL repository** will store runs and their measurements durably so they can be retrieved after a restart. Database mappings and queries will stay in Infrastructure.
+A future PostgreSQL implementation will store runs and their measurements durably across restarts. Database mappings and queries will stay in Infrastructure. No database access is implemented yet.
 
 ## Documentation conventions
 
