@@ -24,7 +24,7 @@ Infrastructure implements storage operations behind contracts defined by the [Ap
 
 ## PostgreSQL repository (planned)
 
-A future PostgreSQL implementation will store runs and their measurements durably across restarts. Database mappings and queries will stay in Infrastructure. No database access is implemented yet.
+See the [PostgreSQL persistence design](persistence-design.md) for the proposed EF Core mappings, transaction boundaries, provider selection and rollout plan. No database access is implemented yet.
 
 ## Documentation conventions
 
