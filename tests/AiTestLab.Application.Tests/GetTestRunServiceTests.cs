@@ -59,6 +59,11 @@ public class GetTestRunServiceTests
     private sealed class LookupRepository(Func<Guid, CancellationToken, Task<TestRun?>> lookup) : ITestRunRepository
     {
         /// <inheritdoc />
+        public Task<TResult?> MutateAsync<TResult>(
+            Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
+            where TResult : class => throw new NotSupportedException();
+
+        /// <inheritdoc />
         public Task<TestRun?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
             lookup(id, cancellationToken);
 

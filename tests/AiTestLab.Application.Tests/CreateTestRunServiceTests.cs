@@ -127,6 +127,11 @@ public class CreateTestRunServiceTests
 
     private sealed class FakeRepository : ITestRunRepository
     {
+        /// <inheritdoc />
+        public Task<TResult?> MutateAsync<TResult>(
+            Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
+            where TResult : class => throw new NotSupportedException();
+
         internal List<TestRun> Saved { get; } = [];
         internal Task SaveCompletion { get; set; } = Task.CompletedTask;
         internal int AddCalls { get; private set; }

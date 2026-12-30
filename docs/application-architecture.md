@@ -18,13 +18,13 @@ The API uses the scoped `GetTestRunService` for `GET /api/testruns/{id}`. The se
 
 ### Add a measurement
 
-`AddMeasurementService.ExecuteAsync` looks up the run by ID and returns `null` if it is missing. For an existing run, it constructs a `MeasurementRange` and a `Measurement`, calls `TestRun.AddMeasurement`, and returns the appended measurement. Domain validation applies. An out-of-range reading is recorded and makes the run unsuccessful.
-
-The in-memory repository returns the same mutable run instance, so subsequent lookups see the change without a separate save. This is temporary. PostgreSQL will require an explicit update or save strategy. Concurrent updates must be addressed before exposing this operation over HTTP.
+`AddMeasurementService.ExecuteAsync` submits a synchronous callback to `MutateAsync`. Missing runs return `null` before measurement validation. For an existing run the callback constructs the range and measurement, checks cancellation, calls `TestRun.AddMeasurement` and returns the appended measurement. Domain validation and duplicate ID errors propagate. An out-of-range reading is recorded and makes the run unsuccessful. This use case has no HTTP endpoint.
 
 ### Test run repository contract
 
-`ITestRunRepository` defines two asynchronous operations. `AddAsync` adds a test run, and `GetByIdAsync` returns the matching run or `null` when none exists. Both accept an optional cancellation token.
+`ITestRunRepository` accepts an optional cancellation token on each operation. `AddAsync` stores a new run. `GetByIdAsync` returns the matching run or `null`. `MutateAsync<TResult>` serializes callbacks for the same run and returns the callback's non-null reference result. A missing ID skips the callback and returns `null`.
+
+Keep callbacks short and synchronous. Nested mutations can deadlock, and asynchronous work can outlive exclusive access. Cancellation is checked before lookup, while waiting and immediately before callback invocation. Once started, the callback controls any further cancellation checks. Exceptions propagate without a rollback guarantee.
 
 Storage durability depends on the injected repository. The [in-memory implementation](infrastructure-architecture.md) retains runs only for the lifetime of that repository instance. A successful save does not guarantee that data survives a process restart.
 

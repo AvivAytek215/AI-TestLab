@@ -92,7 +92,7 @@ public class AddMeasurementServiceTests
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             service.ExecuteAsync(_repository.Run.Id, "Voltage", 5, "V", 4, 6, token));
 
-        Assert.Equal(token, _repository.LookupToken);
+        Assert.Equal(token, _repository.MutationToken);
         Assert.Equal(token, error.CancellationToken);
         Assert.Empty(_repository.Run.Measurements);
     }
@@ -100,12 +100,21 @@ public class AddMeasurementServiceTests
     private sealed class FakeRepository : ITestRunRepository
     {
         internal TestRun Run { get; } = new("Device A", DateTimeOffset.UnixEpoch);
-        internal CancellationToken LookupToken { get; private set; }
+        internal CancellationToken MutationToken { get; private set; }
+
+        /// <inheritdoc />
+        public Task<TResult?> MutateAsync<TResult>(
+            Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
+            where TResult : class
+        {
+            MutationToken = cancellationToken;
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(id == Run.Id ? mutation(Run) : null);
+        }
 
         /// <inheritdoc />
         public Task<TestRun?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         {
-            LookupToken = cancellationToken;
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(id == Run.Id ? Run : null);
         }

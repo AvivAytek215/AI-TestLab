@@ -2,11 +2,17 @@
 
 ## In-memory repository (implemented)
 
-`InMemoryTestRunRepository` implements `ITestRunRepository` for temporary, process-local storage. Each instance owns a separate `ConcurrentDictionary<Guid, TestRun>`. The API registers this implementation as a singleton for `ITestRunRepository`. Requests handled by the same API host share its runs. Separate processes have independent stores, and restarting the host clears its data.
+`InMemoryTestRunRepository` implements `ITestRunRepository` for temporary, process-local storage. Each instance owns a separate concurrent dictionary keyed by run ID. The API registers this implementation as a singleton for `ITestRunRepository`. Requests handled by the same API host share its runs. Separate processes have independent stores, and restarting the host clears its data.
 
 `AddAsync` rejects null input and uses an atomic insertion to reject duplicate IDs without replacing existing entries. `GetByIdAsync` returns the stored reference or `null` if no matching run exists. Both methods check cancellation before accessing storage and return completed tasks on success.
 
-Concurrent additions and lookups are safe. The repository stores mutable `TestRun` references without copying them. Adding a measurement to a retrieved run changes the same object seen by other callers. Callers must coordinate concurrent access to the run itself.
+### Serialized mutations
+
+Each stored entry pairs the original run with a `SemaphoreSlim(1, 1)`. `MutateAsync` looks up an existing entry before waiting asynchronously on its semaphore. Unknown IDs allocate no semaphore. Different runs can proceed independently. After acquisition, the repository checks cancellation and executes the callback inside a `try` block. The `finally` block releases access even on failure or cancellation. A canceled wait never releases another writer's permit. Changes made before a callback throws remain visible.
+
+Entries are never removed or replaced. The semaphore lives with its entry and becomes eligible for garbage collection with it. The repository never requests a native wait handle. This avoids a separate lock registry and disposal races with waiting writers. Future eviction would require coordinating active and waiting callers before replacing an entry.
+
+Only callers using `MutateAsync` on the same repository instance cooperate. Dictionary lookups are safe, but original and retrieved references allow direct writes and unsynchronized reads of live measurements. Current HTTP responses use only immutable run metadata. For a consistent measurement read, copy the data inside a cooperating callback. Locking a lookup alone cannot protect later access. Preventing bypass would require changing ownership of added runs and returning snapshots from reads.
 
 ## Responsibilities and dependencies
 

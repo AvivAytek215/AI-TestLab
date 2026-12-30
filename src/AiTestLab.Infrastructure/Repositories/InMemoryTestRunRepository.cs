@@ -6,12 +6,12 @@ namespace AiTestLab.Infrastructure.Repositories;
 
 /// <summary>Provides temporary, process-local storage for test runs.</summary>
 /// <remarks>
-/// Each repository instance stores references to mutable runs. Adds and lookups are thread-safe,
-/// but callers must coordinate concurrent changes to a shared <see cref="TestRun"/>.
+/// Only mutations submitted through this instance are serialized per run.
+/// Direct access through the original or retrieved reference bypasses synchronization.
 /// </remarks>
 public sealed class InMemoryTestRunRepository : ITestRunRepository
 {
-    private readonly ConcurrentDictionary<Guid, TestRun> _runs = new();
+    private readonly ConcurrentDictionary<Guid, Entry> _runs = new();
 
     /// <summary>Stores the supplied run without replacing an existing entry.</summary>
     /// <param name="testRun">The run to store by reference.</param>
@@ -25,7 +25,7 @@ public sealed class InMemoryTestRunRepository : ITestRunRepository
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(testRun);
 
-        if (!_runs.TryAdd(testRun.Id, testRun))
+        if (!_runs.TryAdd(testRun.Id, new Entry(testRun)))
             throw new InvalidOperationException($"A test run with ID '{testRun.Id}' already exists.");
 
         return Task.CompletedTask;
@@ -39,7 +39,36 @@ public sealed class InMemoryTestRunRepository : ITestRunRepository
     public Task<TestRun?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _runs.TryGetValue(id, out var run);
-        return Task.FromResult<TestRun?>(run);
+        _runs.TryGetValue(id, out var entry);
+        return Task.FromResult(entry?.Run);
+    }
+
+    /// <inheritdoc />
+    public async Task<TResult?> MutateAsync<TResult>(
+        Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
+        where TResult : class
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(mutation);
+
+        if (!_runs.TryGetValue(id, out var entry))
+            return null;
+
+        await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return mutation(entry.Run);
+        }
+        finally
+        {
+            entry.Gate.Release();
+        }
+    }
+
+    private sealed class Entry(TestRun run)
+    {
+        internal TestRun Run { get; } = run;
+        internal SemaphoreSlim Gate { get; } = new(1, 1);
     }
 }

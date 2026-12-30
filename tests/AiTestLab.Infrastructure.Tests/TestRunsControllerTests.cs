@@ -177,6 +177,11 @@ public class TestRunsControllerTests
 
     private sealed class PendingLookup : ITestRunRepository
     {
+        /// <inheritdoc />
+        public Task<TResult?> MutateAsync<TResult>(
+            Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
+            where TResult : class => throw new NotSupportedException();
+
         internal TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -212,6 +217,11 @@ public class TestRunsControllerTests
 
     private sealed class FailingRepository : ITestRunRepository
     {
+        /// <inheritdoc />
+        public Task<TResult?> MutateAsync<TResult>(
+            Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
+            where TResult : class => throw new NotSupportedException();
+
         /// <inheritdoc />
         public Task AddAsync(TestRun testRun, CancellationToken cancellationToken = default)
         {

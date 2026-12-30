@@ -5,10 +5,6 @@ using AiTestLab.Domain.ValueObjects;
 namespace AiTestLab.Application.UseCases;
 
 /// <summary>Records a measurement on an existing test run.</summary>
-/// <remarks>
-/// The in-memory repository shares the mutable run by reference. A durable repository
-/// will require an explicit update or save strategy.
-/// </remarks>
 public sealed class AddMeasurementService
 {
     private readonly ITestRunRepository _repository;
@@ -29,13 +25,13 @@ public sealed class AddMeasurementService
     /// <param name="unit">The unit shared by the reading and both limits.</param>
     /// <param name="allowedMin">The inclusive lower limit.</param>
     /// <param name="allowedMax">The inclusive upper limit.</param>
-    /// <param name="cancellationToken">A token checked during lookup and before mutation.</param>
+    /// <param name="cancellationToken">A token observed while waiting and before appending.</param>
     /// <returns>The appended measurement, or <see langword="null"/> if the run does not exist.</returns>
     /// <exception cref="ArgumentNullException">The type or unit is null.</exception>
     /// <exception cref="ArgumentException">The type or unit is blank, or the limits are reversed.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The reading or either limit is non-finite.</exception>
     /// <exception cref="OperationCanceledException">The operation was canceled before insertion.</exception>
-    public async Task<Measurement?> ExecuteAsync(
+    public Task<Measurement?> ExecuteAsync(
         Guid testRunId,
         string type,
         double value,
@@ -44,15 +40,14 @@ public sealed class AddMeasurementService
         double allowedMax,
         CancellationToken cancellationToken = default)
     {
-        var run = await _repository.GetByIdAsync(testRunId, cancellationToken);
-        if (run is null)
-            return null;
+        return _repository.MutateAsync(testRunId, run =>
+        {
+            var range = new MeasurementRange(allowedMin, allowedMax);
+            var measurement = new Measurement(type, value, unit, range);
 
-        var range = new MeasurementRange(allowedMin, allowedMax);
-        var measurement = new Measurement(type, value, unit, range);
-
-        cancellationToken.ThrowIfCancellationRequested();
-        run.AddMeasurement(measurement);
-        return measurement;
+            cancellationToken.ThrowIfCancellationRequested();
+            run.AddMeasurement(measurement);
+            return measurement;
+        }, cancellationToken);
     }
 }

@@ -1,3 +1,4 @@
+using AiTestLab.Application.UseCases;
 using AiTestLab.Domain.Entities;
 using AiTestLab.Domain.ValueObjects;
 using AiTestLab.Infrastructure.Repositories;
@@ -122,5 +123,114 @@ public class InMemoryTestRunRepositoryTests
         Assert.All(results.Where(error => error is not null),
             error => Assert.IsType<InvalidOperationException>(error));
         Assert.Same(_run, await _repository.GetByIdAsync(_run.Id));
+    }
+
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>A service write waits for the current callback and persists its result.</summary>
+    [Fact]
+    public async Task MutateAsync_SerializesSameRunWrites()
+    {
+        var service = new AddMeasurementService(_repository);
+        Task<Measurement?>? pending = null;
+        await WhileRunIsBusyAsync(() =>
+        {
+            pending = service.ExecuteAsync(_run.Id, "Voltage", 7, "V", 4, 6);
+            Assert.False(pending.IsCompleted);
+            Assert.Empty(_run.Measurements);
+            return Task.CompletedTask;
+        });
+
+        var result = await pending!.WaitAsync(Timeout);
+        Assert.NotNull(result);
+        Assert.False(result.IsWithinRange);
+        var stored = await _repository.GetByIdAsync(_run.Id);
+        Assert.Same(result, Assert.Single(stored!.Measurements));
+    }
+
+    /// <summary>Another run remains writable while the first callback is active.</summary>
+    [Fact]
+    public async Task MutateAsync_AllowsIndependentRuns()
+    {
+        var other = new TestRun("Device B", DateTimeOffset.UnixEpoch);
+        await _repository.AddAsync(other);
+        await WhileRunIsBusyAsync(async () =>
+        {
+            var result = await _repository.MutateAsync(other.Id, run => run.DeviceId).WaitAsync(Timeout);
+            Assert.Equal(other.DeviceId, result);
+        });
+    }
+
+    /// <summary>A canceled waiter skips its callback and leaves access available to later writers.</summary>
+    [Fact]
+    public async Task MutateAsync_CancelsWaitingWriter()
+    {
+        using var source = new CancellationTokenSource();
+        var invoked = false;
+        await WhileRunIsBusyAsync(async () =>
+        {
+            var pending = _repository.MutateAsync(_run.Id, run =>
+            {
+                invoked = true;
+                return run.DeviceId;
+            }, source.Token);
+            Assert.False(pending.IsCompleted);
+            source.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Timeout));
+        });
+
+        Assert.Equal(_run.DeviceId, await _repository.MutateAsync(_run.Id, run => run.DeviceId).WaitAsync(Timeout));
+        Assert.False(invoked);
+    }
+
+    /// <summary>Duplicate rejection propagates without blocking the next valid append.</summary>
+    [Fact]
+    public async Task MutateAsync_ReleasesAccessAfterDomainFailure()
+    {
+        await _repository.AddAsync(_run);
+        var service = new AddMeasurementService(_repository);
+        var first = await service.ExecuteAsync(_run.Id, "Voltage", 5, "V", 4, 6);
+        Assert.NotNull(first);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _repository.MutateAsync(_run.Id, run =>
+        {
+            run.AddMeasurement(first);
+            return first;
+        }));
+
+        var second = await service.ExecuteAsync(_run.Id, "Voltage", 6, "V", 4, 6).WaitAsync(Timeout);
+        Assert.Collection(_run.Measurements, item => Assert.Same(first, item), item => Assert.Same(second, item));
+    }
+
+    /// <summary>Missing runs never invoke the callback or create a run.</summary>
+    [Fact]
+    public async Task MutateAsync_SkipsMissingRun()
+    {
+        Assert.Null(await _repository.MutateAsync<string>(_run.Id, _ => throw new InvalidOperationException()));
+        Assert.Null(await _repository.GetByIdAsync(_run.Id));
+    }
+
+    private async Task WhileRunIsBusyAsync(Func<Task> probe)
+    {
+        await _repository.AddAsync(_run);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var holder = Task.Run(() => _repository.MutateAsync(_run.Id, run =>
+        {
+            entered.SetResult();
+            if (!release.Wait(Timeout + Timeout))
+                throw new TimeoutException("The test did not release the active mutation.");
+            return run.DeviceId;
+        }));
+
+        try
+        {
+            await entered.Task.WaitAsync(Timeout);
+            await probe();
+        }
+        finally
+        {
+            release.Set();
+            await holder.WaitAsync(Timeout);
+        }
     }
 }
