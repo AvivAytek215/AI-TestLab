@@ -32,6 +32,10 @@ The initial migration and model snapshot live in `Persistence/Migrations`. A des
 
 Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17 guide](local-postgresql.md) covers applying the migration to a fresh Compose volume and running separate, rollback-only constraint checks against PostgreSQL.
 
+### Mapping and restoration
+
+`TestRunPersistenceMapper` copies a stable run into rows with zero-based positions, UTC ticks and the original signed offset in minutes. On reads the caller must supply every measurement. The mapper sorts by position, checks contiguous positions and parent IDs, then restores the exact timestamp and replays validated readings through `TestRun.AddMeasurement`. Invalid data, including labels that would change during normalization, fails the entire read with `InvalidDataException`. The mapper requires no EF tracking. A missing final row or unloaded collection cannot be detected from positions alone.
+
 ## PostgreSQL repository (planned)
 
 See the [PostgreSQL persistence design](persistence-design.md) for the proposed EF Core mappings, transaction boundaries, provider selection and rollout plan. No database access is implemented yet.
