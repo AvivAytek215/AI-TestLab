@@ -22,6 +22,10 @@ Infrastructure implements storage operations behind contracts defined by the [Ap
 - Infrastructure references [Domain](domain-architecture.md) for the `TestRun` aggregate and its measurements. Domain retains responsibility for validation and test outcomes.
 - Neither Application nor Domain references Infrastructure. Changing the storage mechanism should leave both layers unchanged.
 
+## EF Core foundation
+
+Infrastructure references EF Core 10 and the Npgsql PostgreSQL provider. `AiTestLabDbContext` accepts typed options and has no entity mappings or connection configuration. The API still uses `InMemoryTestRunRepository` exclusively. It does not register the context or connect to PostgreSQL.
+
 ## PostgreSQL repository (planned)
 
 See the [PostgreSQL persistence design](persistence-design.md) for the proposed EF Core mappings, transaction boundaries, provider selection and rollout plan. No database access is implemented yet.
