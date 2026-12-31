@@ -28,7 +28,9 @@ Infrastructure implements storage operations behind contracts defined by the [Ap
 
 Checks cover nonblank text, finite readings and limits, ordered bounds, nonnegative positions and valid UTC ticks, offset minutes and local ticks. The local tick expression widens operands to `numeric` before arithmetic. PostgreSQL character classes depend on collation, so Domain whitespace validation remains authoritative.
 
-Model tests inspect metadata and generated SQL without executing constraints. The API still uses `InMemoryTestRunRepository` exclusively. No migrations, database connections or context registrations are active.
+The initial migration and model snapshot live in `Persistence/Migrations`. A design-time factory selects Npgsql without a connection string or API service registration. The API still uses `InMemoryTestRunRepository` exclusively and never applies migrations at startup.
+
+Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17 guide](local-postgresql.md) covers applying the migration to a fresh Compose volume and running separate, rollback-only constraint checks against PostgreSQL.
 
 ## PostgreSQL repository (planned)
 
