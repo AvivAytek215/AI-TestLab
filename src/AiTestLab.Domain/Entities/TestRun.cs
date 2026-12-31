@@ -5,7 +5,7 @@ public sealed class TestRun
 {
     private readonly List<Measurement> _measurements = [];
 
-    /// <summary>Gets the unique identifier generated for this run.</summary>
+    /// <summary>Gets the unique identifier of this run.</summary>
     public Guid Id { get; }
 
     /// <summary>Gets the device identifier with surrounding whitespace removed.</summary>
@@ -32,10 +32,28 @@ public sealed class TestRun
     /// <exception cref="ArgumentNullException">The device identifier is null.</exception>
     /// <exception cref="ArgumentException">The device identifier is empty or contains only whitespace.</exception>
     public TestRun(string deviceId, DateTimeOffset startedAt)
+        : this(Guid.NewGuid(), deviceId, startedAt)
     {
+    }
+
+    /// <summary>Restores an empty run with its original identity and start time.</summary>
+    /// <param name="id">The original run identifier.</param>
+    /// <param name="deviceId">The device identifier, trimmed during restoration.</param>
+    /// <param name="startedAt">The original start time, including its offset.</param>
+    /// <returns>A run ready for ordered replay through <see cref="AddMeasurement"/>.</returns>
+    /// <exception cref="ArgumentNullException">The device identifier is null.</exception>
+    /// <exception cref="ArgumentException">The ID is empty or the device identifier is blank.</exception>
+    public static TestRun Restore(Guid id, string deviceId, DateTimeOffset startedAt) =>
+        new(id, deviceId, startedAt);
+
+    private TestRun(Guid id, string deviceId, DateTimeOffset startedAt)
+    {
+        if (id == Guid.Empty)
+            throw new ArgumentException("The identifier cannot be empty.", nameof(id));
+
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
 
-        Id = Guid.NewGuid();
+        Id = id;
         DeviceId = deviceId.Trim();
         StartedAt = startedAt;
         Measurements = _measurements.AsReadOnly();

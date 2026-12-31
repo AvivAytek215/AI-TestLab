@@ -24,6 +24,50 @@ public class TestRunTests
         Assert.True(Start.EqualsExact(first.StartedAt));
     }
 
+    /// <summary>A restored run retains its identity, offset and fractional ticks before replay.</summary>
+    [Fact]
+    public void Restore_PreservesOriginalRunAndStartsEmpty()
+    {
+        var original = new TestRun("Device A", Start.AddTicks(7));
+        var run = TestRun.Restore(original.Id, " Device A ", original.StartedAt);
+
+        Assert.Equal(original.Id, run.Id);
+        Assert.Equal(original.DeviceId, run.DeviceId);
+        Assert.True(original.StartedAt.EqualsExact(run.StartedAt));
+        Assert.Empty(run.Measurements);
+        Assert.False(run.HasMeasurements);
+        Assert.False(run.IsSuccessful);
+    }
+
+    /// <summary>Restoration requires a nonempty identity and a device identifier.</summary>
+    [Fact]
+    public void Restore_RejectsEmptyIdAndNullDevice()
+    {
+        Assert.Throws<ArgumentException>("id", () => TestRun.Restore(Guid.Empty, "Device A", Start));
+        Assert.Throws<ArgumentNullException>("deviceId", () => TestRun.Restore(Guid.NewGuid(), null!, Start));
+    }
+
+    /// <summary>Replay retains failed readings in order and rejects duplicate identities across instances.</summary>
+    [Fact]
+    public void Restore_ReplaysReadingsThroughAggregateRules()
+    {
+        var run = TestRun.Restore(Guid.NewGuid(), "Device A", Start);
+        var view = run.Measurements;
+        var limits = new MeasurementRange(4, 6);
+        var first = Measurement.Restore(Guid.NewGuid(), "Voltage", 5, "V", limits);
+        var failed = Measurement.Restore(Guid.NewGuid(), "Voltage", 7, "V", limits);
+        var duplicate = Measurement.Restore(first.Id, "Voltage", 6, "V", limits);
+
+        run.AddMeasurement(first);
+        Assert.True(run.IsSuccessful);
+        run.AddMeasurement(failed);
+        Assert.False(failed.IsWithinRange);
+        Assert.False(run.IsSuccessful);
+        Assert.Throws<InvalidOperationException>(() => run.AddMeasurement(duplicate));
+        Assert.Throws<ArgumentNullException>("measurement", () => run.AddMeasurement(null!));
+        Assert.Collection(view, item => Assert.Same(first, item), item => Assert.Same(failed, item));
+    }
+
     /// <summary>A device identifier is required.</summary>
     [Fact]
     public void Constructor_RejectsNullDeviceId()
@@ -36,8 +80,9 @@ public class TestRunTests
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("\t\n")]
-    public void Constructor_RejectsBlankDeviceId(string deviceId)
+    public void CreationAndRestoration_RejectBlankDeviceId(string deviceId)
     {
+        Assert.Throws<ArgumentException>("deviceId", () => TestRun.Restore(Guid.NewGuid(), deviceId, Start));
         Assert.Throws<ArgumentException>("deviceId", () => new TestRun(deviceId, Start));
     }
 
