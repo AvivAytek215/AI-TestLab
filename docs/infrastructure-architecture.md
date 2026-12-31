@@ -36,9 +36,25 @@ Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17
 
 `TestRunPersistenceMapper` copies a stable run into rows with zero-based positions, UTC ticks and the original signed offset in minutes. On reads the caller must supply every measurement. The mapper sorts by position, checks contiguous positions and parent IDs, then restores the exact timestamp and replays validated readings through `TestRun.AddMeasurement`. Invalid data, including labels that would change during normalization, fails the entire read with `InvalidDataException`. The mapper requires no EF tracking. A missing final row or unloaded collection cannot be detected from positions alone.
 
-## PostgreSQL repository (planned)
+## PostgreSQL repository (partial, not registered)
 
-See the [PostgreSQL persistence design](persistence-design.md) for the proposed EF Core mappings, transaction boundaries, provider selection and rollout plan. No database access is implemented yet.
+`PostgresTestRunRepository` uses a fresh factory-created context per call. `AddAsync` copies the stable aggregate and saves the entire graph in one transactional EF save. Only a PostgreSQL unique violation on `test_runs.PK_test_runs` becomes a duplicate-run error. `GetByIdAsync` explicitly loads every measurement ordered by position in one untracked query. Missing runs return null. Invalid rows fail restoration. Changes to a detached result are never saved automatically.
+
+`MutateAsync` throws `NotSupportedException`. Both snapshot reads and measurement recording require it, so the API must keep using the in-memory repository until the [transaction design](persistence-design.md) is implemented.
+
+### Opt-in PostgreSQL repository tests
+
+Use the [local development cluster](local-postgresql.md) with the initial migration applied. The normal suite skips these tests. From the solution root, verify Docker targets the local development instance and set `AITESTLAB_PG_PASSWORD_FILE` as in the guide. Run the following in a dedicated PowerShell session.
+
+```powershell
+$cluster = docker compose exec -T postgres psql -X -At -U aitestlab_local -d aitestlab_dev -c 'SELECT system_identifier FROM pg_control_system()'
+if ($LASTEXITCODE -or $cluster -notmatch '^\d+$') { throw 'Cannot identify local PostgreSQL' }
+$env:AITESTLAB_TEST_CLUSTER_ID = $cluster
+try { dotnet test tests/AiTestLab.Infrastructure.Tests --filter Category=PostgreSQL }
+finally { Remove-Item Env:AITESTLAB_TEST_CLUSTER_ID }
+```
+
+Tests check the cluster ID on the loopback connection before writing. They commit generated fixtures for cross-context reads and clean up only matching test IDs and device markers. Interrupting the process can leave fixture data behind.
 
 ## Documentation conventions
 
