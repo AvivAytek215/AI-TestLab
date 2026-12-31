@@ -24,7 +24,11 @@ Infrastructure implements storage operations behind contracts defined by the [Ap
 
 ## EF Core foundation
 
-Infrastructure references EF Core 10 and the Npgsql PostgreSQL provider. `AiTestLabDbContext` accepts typed options and has no entity mappings or connection configuration. The API still uses `InMemoryTestRunRepository` exclusively. It does not register the context or connect to PostgreSQL.
+`AiTestLabDbContext` maps internal `TestRunRow` and `MeasurementRow` types with EF Core 10 and Npgsql. IDs and positions are application-assigned. Measurement IDs and positions are unique within a run. Deletion is restricted while readings exist. Future queries must use `ORDER BY position` because navigation collections do not guarantee ordering.
+
+Checks cover nonblank text, finite readings and limits, ordered bounds, nonnegative positions and valid UTC ticks, offset minutes and local ticks. The local tick expression widens operands to `numeric` before arithmetic. PostgreSQL character classes depend on collation, so Domain whitespace validation remains authoritative.
+
+Model tests inspect metadata and generated SQL without executing constraints. The API still uses `InMemoryTestRunRepository` exclusively. No migrations, database connections or context registrations are active.
 
 ## PostgreSQL repository (planned)
 
