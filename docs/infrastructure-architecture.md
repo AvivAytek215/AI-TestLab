@@ -26,6 +26,14 @@ Only runs on the selected page require status evaluation. The reader uses `Mutat
 
 Each classification is consistent with cooperating writes. The aggregate spans multiple instants, and concurrent additions may or may not appear. Direct changes through live references bypass the gate. Cancellation interrupts gate waits and is checked between runs.
 
+### In-memory test run trends
+
+`InMemoryTestRunTrendsReader` filters immutable metadata in the shared repository by exact ordinal device ID and inclusive start instants. It converts each match to UTC midnight and moves back to Monday for weeks or the first day for months. The minimum date is a Monday and no next-period boundary is needed at the maximum date.
+
+Each read keeps checked 64-bit counters only for populated periods and returns immutable buckets in ascending order. Empty runs neither pass nor fail. The unrounded percentage uses successful runs divided by measured runs times 100, or null without measured runs.
+
+`MutateAsync` captures both status flags under one run gate at a time. Cooperating writes serialize with that read, but the series has no global snapshot. Concurrent additions may be included or missed, and direct changes through live references bypass synchronization.
+
 ## Responsibilities and dependencies
 
 Infrastructure implements storage operations behind contracts defined by the [Application layer](application-architecture.md). This keeps storage details separate from use cases and business rules.

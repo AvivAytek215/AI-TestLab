@@ -455,6 +455,123 @@ public class InMemoryTestRunRepositoryTests
         Assert.Equal(2L, (await reader.ReadAsync(new()).WaitAsync(Timeout)).TotalRuns);
     }
 
+    /// <summary>Only matching instants contribute, including both endpoints and equivalent offsets.</summary>
+    [Fact]
+    public async Task Trends_FiltersAndGroupsSparseUtcDays()
+    {
+        var reader = new InMemoryTestRunTrendsReader(_repository);
+        Assert.Empty((await reader.ReadAsync(new())).Buckets);
+        var midnight = new DateTimeOffset(2024, 3, 1, 0, 0, 0, TimeSpan.Zero);
+        var first = midnight.AddTicks(-1);
+        var last = midnight.AddDays(10);
+        await _repository.AddAsync(new("A", last));
+        await _repository.AddAsync(new("A", last.AddTicks(1)));
+        await _repository.AddAsync(new("A", first.AddTicks(-1)));
+        await _repository.AddAsync(new("a", midnight));
+        await _repository.AddAsync(new("AA", midnight));
+        await _repository.AddAsync(new("A", first.ToOffset(TimeSpan.FromHours(2))));
+        foreach (var value in new[] { 4, 3, 7 })
+        {
+            var run = new TestRun("A", midnight.ToOffset(TimeSpan.FromHours(value - 6)));
+            run.AddMeasurement(new("Voltage", value, "V", new MeasurementRange(4, 6)));
+            await _repository.AddAsync(run);
+        }
+        await _repository.AddAsync(new("A", midnight));
+
+        var result = await reader.ReadAsync(new("A", first, last));
+        Assert.Equal(TestRunTrendGranularity.Day, result.Granularity);
+        Assert.Collection(result.Buckets,
+            b => Assert.Equal(new TestRunTrendBucket(midnight.AddDays(-1), 1, 0, 0, 1, 0, null), b),
+            b => Assert.Equal(new TestRunTrendBucket(midnight, 4, 1, 2, 1, 3, 1d / 3 * 100d), b),
+            b => Assert.Equal(new TestRunTrendBucket(last, 1, 0, 0, 1, 0, null), b));
+        Assert.All(result.Buckets, b => Assert.Equal(TimeSpan.Zero, b.BucketStartUtc.Offset));
+        Assert.Empty((await reader.ReadAsync(new("B"))).Buckets);
+    }
+
+    /// <summary>Sunday and Monday straddle a UTC week even when the local calendar says otherwise.</summary>
+    [Fact]
+    public async Task Trends_WeekSpansNewYearAndEndsAtMonday()
+    {
+        var monday = new DateTimeOffset(2021, 1, 4, 0, 0, 0, TimeSpan.Zero);
+        await _repository.AddAsync(new("A", monday.ToOffset(TimeSpan.FromHours(-5))));
+        await _repository.AddAsync(new("B", monday.AddTicks(-1).ToOffset(TimeSpan.FromHours(5))));
+        await _repository.AddAsync(new("C", monday.AddDays(-7)));
+        var result = await new InMemoryTestRunTrendsReader(_repository)
+            .ReadAsync(new(Granularity: TestRunTrendGranularity.Week));
+
+        Assert.Equal(TestRunTrendGranularity.Week, result.Granularity);
+        Assert.Collection(result.Buckets,
+            b => Assert.Equal(new TestRunTrendBucket(monday.AddDays(-7), 2, 0, 0, 2, 0, null), b),
+            b => Assert.Equal(new TestRunTrendBucket(monday, 1, 0, 0, 1, 0, null), b));
+    }
+
+    /// <summary>Monthly groups follow UTC over a year change and the end of leap February.</summary>
+    [Fact]
+    public async Task Trends_MonthsUseUtcAndKeepOutcomesSeparate()
+    {
+        var january = new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var march = january.AddMonths(2);
+        foreach (var instant in new[] { march, march.AddTicks(-1), january, january.AddTicks(-1) })
+        {
+            var run = new TestRun("A", instant.ToOffset(TimeSpan.FromHours(instant.Hour == 0 ? -4 : 4)));
+            run.AddMeasurement(new("Voltage", instant.Hour, "V", new MeasurementRange(0, 6)));
+            await _repository.AddAsync(run);
+        }
+
+        var result = await new InMemoryTestRunTrendsReader(_repository)
+            .ReadAsync(new(Granularity: TestRunTrendGranularity.Month));
+        Assert.Equal(TestRunTrendGranularity.Month, result.Granularity);
+        Assert.Collection(result.Buckets,
+            b => Assert.Equal(new TestRunTrendBucket(january.AddMonths(-1), 1, 0, 1, 0, 1, 0), b),
+            b => Assert.Equal(new TestRunTrendBucket(january, 1, 1, 0, 0, 1, 100), b),
+            b => Assert.Equal(new TestRunTrendBucket(january.AddMonths(1), 1, 0, 1, 0, 1, 0), b),
+            b => Assert.Equal(new TestRunTrendBucket(march, 1, 1, 0, 0, 1, 100), b));
+    }
+
+    /// <summary>Both extreme instants have representable period starts at zero offset.</summary>
+    [Theory]
+    [InlineData(TestRunTrendGranularity.Day, 31)]
+    [InlineData(TestRunTrendGranularity.Week, 27)]
+    [InlineData(TestRunTrendGranularity.Month, 1)]
+    public async Task Trends_HandlesCalendarExtremes(TestRunTrendGranularity granularity, int lastDay)
+    {
+        await _repository.AddAsync(new("A", DateTimeOffset.MaxValue));
+        await _repository.AddAsync(new("B", DateTimeOffset.MinValue));
+        var result = await new InMemoryTestRunTrendsReader(_repository).ReadAsync(new(Granularity: granularity));
+        var last = new DateTimeOffset(9999, 12, lastDay, 0, 0, 0, TimeSpan.Zero);
+        Assert.Collection(result.Buckets,
+            b => Assert.True(DateTimeOffset.MinValue.EqualsExact(b.BucketStartUtc)),
+            b => Assert.True(last.EqualsExact(b.BucketStartUtc)));
+    }
+
+    /// <summary>A canceled waiter leaves the writer in control. Subsequent reads see completed appends.</summary>
+    [Fact]
+    public async Task Trends_WaitsForWriterAndReflectsChangesWithoutMutatingRuns()
+    {
+        var reader = new InMemoryTestRunTrendsReader(_repository);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.ReadAsync(new(), new(true)));
+        Task<TestRunTrendsResult>? pending = null;
+        var reading = new Measurement("Voltage", 5, "V", new MeasurementRange(4, 6));
+        await WhileRunIsBusyAsync(async () =>
+        {
+            using var source = new CancellationTokenSource();
+            var canceled = reader.ReadAsync(new(), source.Token);
+            Assert.False(canceled.IsCompleted);
+            source.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled.WaitAsync(Timeout));
+            pending = reader.ReadAsync(new());
+            Assert.False(pending.IsCompleted);
+        }, run => run.AddMeasurement(reading));
+
+        var first = Assert.Single((await pending!.WaitAsync(Timeout)).Buckets);
+        Assert.Same(reading, Assert.Single(_run.Measurements));
+        await new AddMeasurementService(_repository).ExecuteAsync(_run.Id, "Voltage", 7, "V", 4, 6).WaitAsync(Timeout);
+        var latest = Assert.Single((await reader.ReadAsync(new()).WaitAsync(Timeout)).Buckets);
+        Assert.Equal(1L, first.SuccessfulRuns);
+        Assert.Equal(1L, latest.FailedRuns);
+        Assert.Equal(2, _run.MeasurementCount);
+    }
+
     private async Task WhileRunIsBusyAsync(Func<Task> probe, Action<TestRun>? beforeRelease = null)
     {
         await _repository.AddAsync(_run);
