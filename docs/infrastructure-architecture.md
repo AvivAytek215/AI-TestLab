@@ -2,7 +2,7 @@
 
 ## In-memory repository (implemented)
 
-`InMemoryTestRunRepository` implements `ITestRunRepository` for temporary, process-local storage. Each instance owns a separate concurrent dictionary keyed by run ID. The API registers this implementation as a singleton for `ITestRunRepository`. Requests handled by the same API host share its runs. Separate processes have independent stores, and restarting the host clears its data.
+`InMemoryTestRunRepository` implements `ITestRunRepository` for temporary, process-local storage. Each instance owns a separate concurrent dictionary keyed by run ID. With `Storage:Provider=InMemory`, the API registers this implementation as a singleton for `ITestRunRepository`. Requests handled by the same API host share its runs. Separate processes have independent stores, and restarting the host clears its data.
 
 `AddAsync` rejects null input and uses an atomic insertion to reject duplicate IDs without replacing existing entries. `GetByIdAsync` returns the stored reference or `null` if no matching run exists. Both methods check cancellation before accessing storage and return completed tasks on success.
 
@@ -28,7 +28,7 @@ Infrastructure implements storage operations behind contracts defined by the [Ap
 
 Checks cover nonblank text, finite readings and limits, ordered bounds, nonnegative positions and valid UTC ticks, offset minutes and local ticks. The local tick expression widens operands to `numeric` before arithmetic. PostgreSQL character classes depend on collation, so Domain whitespace validation remains authoritative.
 
-The initial migration and model snapshot live in `Persistence/Migrations`. A design-time factory selects Npgsql without a connection string or API service registration. The API still uses `InMemoryTestRunRepository` exclusively and never applies migrations at startup.
+The initial migration and model snapshot live in `Persistence/Migrations`. A design-time factory selects Npgsql without a connection string or API service registration. The API never applies migrations at startup.
 
 Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17 guide](local-postgresql.md) covers applying the migration to a fresh Compose volume and running separate, rollback-only constraint checks against PostgreSQL.
 
@@ -36,17 +36,25 @@ Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17
 
 `TestRunPersistenceMapper` copies a stable run into rows with zero-based positions, UTC ticks and the original signed offset in minutes. On reads the caller must supply every measurement. The mapper sorts by position, checks contiguous positions and parent IDs, then restores the exact timestamp and replays validated readings through `TestRun.AddMeasurement`. Invalid data, including labels that would change during normalization, fails the entire read with `InvalidDataException`. The mapper requires no EF tracking. A missing final row or unloaded collection cannot be detected from positions alone.
 
-## PostgreSQL repository (not registered)
+## API storage selection
+
+The host requires exactly `InMemory` (explicitly selected in appsettings.json) or `PostgreSql` for `Storage:Provider`. The parameterless test registration uses memory. Only PostgreSQL requires `ConnectionStrings:AiTestLab`, a singleton EF context factory and a scoped repository. Both paths register the same scoped use cases.
+
+Before accepting requests, the PostgreSQL host opens a connection, compares applied migration IDs with the complete expected sequence and checks required column names, PostgreSQL types and nullability. Failures abort startup without changing the schema or falling back to memory. These checks do not audit constraints, indexes or write privileges. See [local setup](local-postgresql.md) for secure configuration and separate schema checks.
+
+The API runs this check before starting the HTTP server. Only the validation context uses a silent EF logger because connection diagnostics can include server and database names before an exception reaches the caller. Expected failures write one fixed diagnostic to standard error and return exit code 1. Request-time EF logging is unchanged.
+
+## PostgreSQL repository
 
 `PostgresTestRunRepository` uses a fresh factory-created context per call. `AddAsync` copies the stable aggregate and saves the entire graph in one transactional EF save. Only a PostgreSQL unique violation on `test_runs.PK_test_runs` becomes a duplicate-run error. `GetByIdAsync` explicitly loads every measurement ordered by position in one untracked query. Missing runs return null. Invalid rows fail restoration. Changes to a detached result are never saved automatically.
 
-The API still uses `InMemoryTestRunRepository`. PostgreSQL `MutateAsync` starts a Read Committed transaction and locks the parent with a parameterized `SELECT ... FOR UPDATE`. A missing parent skips the callback and returns null. A separate ordered measurement query after lock acquisition sees the previous writer's committed appends. Cooperating instances serialize on that run alone. The unique run/position index also rejects collisions, but direct writers must follow the same locking protocol.
+PostgreSQL `MutateAsync` starts a Read Committed transaction and locks the parent with a parameterized `SELECT ... FOR UPDATE`. A missing parent skips the callback and returns null. A separate ordered measurement query after lock acquisition sees the previous writer's committed appends. Cooperating instances serialize on that run alone. The unique run/position index also rejects collisions, but direct writers must follow the same locking protocol.
 
 The synchronous callback runs once on a detached aggregate. Keep it short, avoid external effects and never retain or return the working run. The repository checks the original immutable measurement IDs in order and inserts only the suffix, starting at the original count. Snapshot callbacks take the same lock and skip saving. Results are returned only after commit.
 
 Cancellation is observed during lock waits and database work, before and after the callback and immediately before commit. It cannot interrupt synchronous code. Disposal rolls back uncommitted changes on cancellation or failure, unlike the live in-memory aggregate where earlier changes can survive an exception. Commit ignores request cancellation once initiated. Connection loss during commit can leave the outcome uncertain. The repository never replays callbacks.
 
-### Opt-in PostgreSQL repository tests
+### Opt-in PostgreSQL repository and HTTP tests
 
 Use the [local development cluster](local-postgresql.md) with the initial migration applied. The normal suite skips these tests. From the solution root, verify Docker targets the local development instance and set `AITESTLAB_PG_PASSWORD_FILE` as in the guide. Run the following in a dedicated PowerShell session.
 

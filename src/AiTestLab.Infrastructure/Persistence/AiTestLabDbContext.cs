@@ -15,6 +15,27 @@ public sealed class AiTestLabDbContext : DbContext
     internal DbSet<TestRunRow> TestRuns => Set<TestRunRow>();
     internal DbSet<MeasurementRow> Measurements => Set<MeasurementRow>();
 
+    /// <summary>Checks connectivity, migration history and visible mapped columns without changing storage.</summary>
+    /// <exception cref="InvalidDataException">The database is incompatible with the current model.</exception>
+    public async Task ValidateSchemaAsync(CancellationToken cancellationToken = default)
+    {
+        await Database.OpenConnectionAsync(cancellationToken);
+        var applied = await Database.GetAppliedMigrationsAsync(cancellationToken);
+        if (!Database.GetMigrations().SequenceEqual(applied))
+            throw new InvalidDataException("PostgreSQL migration history does not match the API. Check migrations.");
+
+        foreach (var table in Model.GetRelationalModel().Tables)
+        {
+            var columns = await Database.SqlQuery<string>($"""
+                SELECT attname || ':' || format_type(atttypid, atttypmod) AS "Value"
+                FROM pg_catalog.pg_attribute
+                WHERE attrelid = to_regclass({table.Name}) AND attnum > 0 AND NOT attisdropped AND attnotnull
+                """).ToListAsync(cancellationToken);
+            if (table.Columns.Any(column => !columns.Contains($"{column.Name}:{column.StoreType}")))
+                throw new InvalidDataException($"Incompatible PostgreSQL table: {table.Name}.");
+        }
+    }
+
     /// <summary>Configures the relational schema and database constraints for stored runs and readings.</summary>
     /// <param name="modelBuilder">The builder supplied by EF Core.</param>
     protected override void OnModelCreating(ModelBuilder modelBuilder)

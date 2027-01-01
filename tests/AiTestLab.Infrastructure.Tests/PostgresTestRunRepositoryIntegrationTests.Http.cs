@@ -1,0 +1,185 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using AiTestLab.Api;
+using AiTestLab.Api.Contracts;
+using AiTestLab.Api.Controllers;
+using AiTestLab.Domain.Entities;
+using AiTestLab.Domain.ValueObjects;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Xunit;
+
+namespace AiTestLab.Infrastructure.Tests;
+
+public sealed partial class PostgresTestRunRepositoryIntegrationTests
+{
+    private const string Route = "/api/testruns";
+
+    // Count diagnostics without retaining provider messages or connection metadata.
+    private sealed class LogCounter : ILoggerProvider, ILogger
+    {
+        private int _count;
+        internal int Count => Volatile.Read(ref _count);
+        public ILogger CreateLogger(string categoryName) => this;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public void Dispose() { }
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Interlocked.Increment(ref _count);
+    }
+
+    private static async Task<WebApplication> BuildHostAsync(LogCounter? diagnostics = null)
+    {
+        var settings = await LocalSettingsAsync();
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        if (diagnostics is not null)
+            builder.Logging.AddProvider(diagnostics)
+                .AddFilter<LogCounter>((category, _) => category?.StartsWith("Microsoft.EntityFrameworkCore",
+                    StringComparison.Ordinal) == true);
+        builder.Configuration["Storage:Provider"] = "PostgreSql";
+        builder.Configuration["ConnectionStrings:AiTestLab"] = settings.ConnectionString;
+        builder.Services.AddTestRunServices(builder.Configuration);
+        builder.Services.AddControllers().AddApplicationPart(typeof(TestRunsController).Assembly);
+        var app = builder.Build();
+        app.MapControllers();
+        app.Urls.Add("http://127.0.0.1:0");
+        return app;
+    }
+
+    private static async Task<HttpClient> StartClientAsync(WebApplication app)
+    {
+        Assert.Null(await app.Services.CheckStorageAsync());
+        await app.StartAsync();
+        return new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = TimeSpan.FromSeconds(15) };
+    }
+
+    private async Task CreateAsync(HttpClient client)
+    {
+        using var response = await client.PostAsJsonAsync(Route, new { _run.DeviceId, _run.StartedAt });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var created = await response.Content.ReadFromJsonAsync<CreateTestRunResponse>();
+        Assert.NotNull(created);
+        _run = TestRun.Restore(created.Id, _run.DeviceId, _run.StartedAt);
+        Assert.Equal(_run.DeviceId, created.DeviceId);
+        Assert.True(_run.StartedAt.EqualsExact(created.StartedAt));
+    }
+
+    private async Task<AddMeasurementResponse> AppendAsync(HttpClient client, double value)
+    {
+        using var response = await client.PostAsJsonAsync($"{Route}/{_run.Id}/measurements",
+            new { type = "Voltage", value, unit = "V", allowedMin = 4, allowedMax = 6 });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var reading = await response.Content.ReadFromJsonAsync<AddMeasurementResponse>();
+        Assert.NotNull(reading);
+        // Record server-generated fixture IDs for the existing restricted cleanup.
+        lock (_run)
+            _run.AddMeasurement(Measurement.Restore(reading.Id, "Voltage", value, "V", new MeasurementRange(4, 6)));
+        Assert.Equal(new AddMeasurementResponse(reading.Id, "Voltage", value, "V", new(4, 6), value <= 6), reading);
+        return reading;
+    }
+
+    /// <summary>Both GET contracts retain ordered results across independent host lifetimes.</summary>
+    [LocalPostgresFact]
+    public async Task Http_FreshHostReadsCommittedDetailsAndAnalysis()
+    {
+        AddMeasurementResponse passing, failing;
+        await using (var first = await BuildHostAsync())
+        {
+            using var writer = await StartClientAsync(first);
+            await CreateAsync(writer);
+            passing = await AppendAsync(writer, 5);
+            failing = await AppendAsync(writer, 7);
+        }
+
+        var diagnostics = new LogCounter();
+        await using var second = await BuildHostAsync(diagnostics);
+        using var client = await StartClientAsync(second);
+        Assert.Equal(0, diagnostics.Count);
+        var path = $"{Route}/{_run.Id}";
+        using var detailsResponse = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, detailsResponse.StatusCode);
+        Assert.True(diagnostics.Count > 0, "Request-time EF logging should remain active.");
+        var details = await detailsResponse.Content.ReadFromJsonAsync<TestRunDetailsResponse>();
+        Assert.NotNull(details);
+        Assert.Equal(_run.Id, details.Id);
+        Assert.Equal(_run.DeviceId, details.DeviceId);
+        Assert.True(_run.StartedAt.EqualsExact(details.StartedAt));
+        Assert.True(details.HasMeasurements);
+        Assert.False(details.IsSuccessful);
+        Assert.Equal(new[] { passing, failing }, details.Measurements);
+
+        using var response = await client.GetAsync(path + "/analysis");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var analysis = await response.Content.ReadFromJsonAsync<TestRunAnalysisResponse>();
+        Assert.NotNull(analysis);
+        Assert.Equal(_run.Id, analysis.TestRunId);
+        Assert.True(analysis.HasMeasurements);
+        Assert.False(analysis.IsSuccessful);
+        Assert.Equal((2, 1, 1, 50d), (analysis.TotalMeasurements, analysis.PassedMeasurements,
+            analysis.FailedMeasurements, analysis.PassRatePercentage));
+        Assert.Equal(new[]
+        {
+            new MeasurementDeviationResponse(passing.Id, "Voltage", "V", true, "None", 0, 0),
+            new MeasurementDeviationResponse(failing.Id, "Voltage", "V", false, "AboveMaximum", 1, 50)
+        }, analysis.Deviations);
+    }
+
+    /// <summary>Overlapping requests to one parent persist both generated measurement IDs.</summary>
+    [LocalPostgresFact]
+    public async Task Http_ConcurrentAppendsArePreserved()
+    {
+        await using var app = await BuildHostAsync();
+        using var client = await StartClientAsync(app);
+        await CreateAsync(client);
+        var results = await Task.WhenAll(AppendAsync(client, 5), AppendAsync(client, 7));
+        var details = await client.GetFromJsonAsync<TestRunDetailsResponse>($"{Route}/{_run.Id}");
+        Assert.NotNull(details);
+        Assert.Equal(results.OrderBy(m => m.Id), details.Measurements.OrderBy(m => m.Id));
+    }
+
+    /// <summary>Invalid and unknown IDs retain their HTTP validation and lookup behavior.</summary>
+    [LocalPostgresFact]
+    public async Task Http_InvalidAndMissingIds()
+    {
+        await using var app = await BuildHostAsync();
+        using var client = await StartClientAsync(app);
+        foreach (var suffix in new[] { "", "/analysis", "/measurements" })
+        {
+            Task<HttpResponseMessage> Send(string id) => suffix == "/measurements"
+                ? client.PostAsJsonAsync($"{Route}/{id}{suffix}",
+                    new { type = "Voltage", value = 5, unit = "V", allowedMin = 4, allowedMax = 6 })
+                : client.GetAsync($"{Route}/{id}{suffix}");
+            using var invalid = await Send("bad-id");
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            var problem = await invalid.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(problem.GetProperty("errors").TryGetProperty("id", out _));
+            using var missing = await Send(_run.Id.ToString());
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        }
+    }
+
+    /// <summary>A session without visible migrations cannot start serving requests.</summary>
+    [LocalPostgresFact]
+    public async Task Http_UninitializedSearchPathFailsStartup()
+    {
+        var settings = await LocalSettingsAsync();
+        settings.SearchPath = "pg_catalog";
+        await StorageRegistrationTests.AssertStartupFailureAsync(settings.ConnectionString,
+            "PostgreSQL startup failed: incompatible schema or migration history.");
+    }
+
+    /// <summary>A nonexistent local login cannot start the host or expose authentication diagnostics.</summary>
+    [LocalPostgresFact]
+    public async Task Http_InvalidLoginFailsStartup()
+    {
+        var settings = await LocalSettingsAsync();
+        settings.Username = $"synthetic_{Guid.NewGuid():N}";
+        settings.Password = Guid.NewGuid().ToString("N");
+        await StorageRegistrationTests.AssertStartupFailureAsync(settings.ConnectionString,
+            "PostgreSQL startup failed: authentication rejected.");
+    }
+}

@@ -13,10 +13,10 @@ namespace AiTestLab.Infrastructure.Tests;
 
 /// <summary>Exercises committed writes and rollback on the explicitly selected local development cluster.</summary>
 [Trait("Category", "PostgreSQL")]
-public sealed class PostgresTestRunRepositoryIntegrationTests : IAsyncLifetime
+public sealed partial class PostgresTestRunRepositoryIntegrationTests : IAsyncLifetime
 {
     private const string ClusterVariable = "AITESTLAB_TEST_CLUSTER_ID";
-    private readonly TestRun _run = new($"repository-test-{Guid.NewGuid():N}",
+    private TestRun _run = new($"repository-test-{Guid.NewGuid():N}",
         DateTimeOffset.UnixEpoch.AddTicks(7).ToOffset(TimeSpan.FromMinutes(-210)));
     private readonly NpgsqlConnection _connection = new();
     private bool _verified;
@@ -24,19 +24,24 @@ public sealed class PostgresTestRunRepositoryIntegrationTests : IAsyncLifetime
     /// <summary>Checks the local server identity on the same open connection used by every context.</summary>
     public async Task InitializeAsync()
     {
-        var file = Environment.GetEnvironmentVariable("AITESTLAB_PG_PASSWORD_FILE")
-            ?? throw new InvalidOperationException("Set the local Compose password file path.");
-        _connection.ConnectionString = new NpgsqlConnectionStringBuilder
-        {
-            Host = "127.0.0.1", Port = 55432, Database = "aitestlab_dev", Username = "aitestlab_local",
-            Password = (await File.ReadAllTextAsync(file)).Trim(), Pooling = false, Enlist = false
-        }.ConnectionString;
+        _connection.ConnectionString = (await LocalSettingsAsync()).ConnectionString;
         await _connection.OpenAsync();
         await using var command = new NpgsqlCommand(
             "SELECT system_identifier::text FROM pg_control_system() WHERE current_database() = 'aitestlab_dev'",
             _connection);
         Assert.Equal(Environment.GetEnvironmentVariable(ClusterVariable), (string?)await command.ExecuteScalarAsync());
         _verified = true;
+    }
+
+    private static async Task<NpgsqlConnectionStringBuilder> LocalSettingsAsync()
+    {
+        var file = Environment.GetEnvironmentVariable("AITESTLAB_PG_PASSWORD_FILE")
+            ?? throw new InvalidOperationException("Set the local Compose password file path.");
+        return new NpgsqlConnectionStringBuilder
+        {
+            Host = "127.0.0.1", Port = 55432, Database = "aitestlab_dev", Username = "aitestlab_local",
+            Password = (await File.ReadAllTextAsync(file)).Trim(), Pooling = false, Enlist = false
+        };
     }
 
     /// <summary>Deletes only the committed fixture and its own readings, in one transaction.</summary>

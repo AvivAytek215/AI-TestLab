@@ -4,12 +4,26 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 
-builder.Services.AddTestRunServices();
+try
+{
+    builder.Services.AddTestRunServices(builder.Configuration);
+}
+catch (InvalidOperationException)
+{
+    Console.Error.WriteLine("Storage startup failed: check Storage:Provider and ConnectionStrings:AiTestLab.");
+    return 1;
+}
+
 builder.Services.AddControllers();
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
-var app = builder.Build();
+await using var app = builder.Build();
+if (await app.Services.CheckStorageAsync() is { } failure)
+{
+    Console.Error.WriteLine(failure);
+    return 1;
+}
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
@@ -23,4 +37,6 @@ app.UseAuthorization();
 
 app.MapControllers();
 
-app.Run();
+await app.StartAsync();
+await app.WaitForShutdownAsync();
+return 0;

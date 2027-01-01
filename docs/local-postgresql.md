@@ -1,6 +1,6 @@
 # Local PostgreSQL 17
 
-Run these PowerShell commands from the repository root with .NET 10 and Docker Desktop in Linux container mode. The API continues to store runs in memory. This database is for schema development only.
+Run these PowerShell commands from the repository root with .NET 10 and Docker Desktop in Linux container mode. The API selects InMemory in appsettings.json. Use the optional PostgreSql configuration below for persistent local runs.
 
 ## Prepare the environment
 
@@ -27,7 +27,7 @@ $file = [IO.File]::Open($env:AITESTLAB_PG_PASSWORD_FILE, [IO.FileMode]::CreateNe
 try { $file.Write($encoded, 0, $encoded.Length) } finally { $file.Dispose() }
 ```
 
-Start the service. The bootstrap user is a local administrator. Use separate restricted credentials for any future runtime integration.
+Start the service. The bootstrap user is a local administrator. Use restricted runtime credentials outside this isolated local setup.
 
 ```powershell
 docker compose up -d --no-recreate --wait --wait-timeout 90
@@ -68,4 +68,28 @@ docker compose up -d --no-recreate --wait --wait-timeout 90
 $history | docker compose @psql
 ```
 
-Compare the cluster identifier and migration history before and after restarting. Expect `20261231140754_InitialCreate` and EF version `10.0.16`. Use `docker compose stop postgres` when finished. Keep the named volume and password file.
+Compare the cluster identifier and migration history before and after restarting. Expect `20261231140754_InitialCreate` and EF version `10.0.16`.
+
+## Run the API with PostgreSQL
+
+Use the verified, migrated Compose instance above. Run this in a dedicated PowerShell session at the solution root with `AITESTLAB_PG_PASSWORD_FILE` set as above. The password file generated here contains Base64 text. The local bootstrap account is for isolated development only. Never print the connection setting, put it in tracked files or pass it as a command argument.
+
+```powershell
+$env:Storage__Provider = 'PostgreSql'
+try {
+    $password = [IO.File]::ReadAllText($env:AITESTLAB_PG_PASSWORD_FILE).Trim()
+    if ($password -notmatch '^[A-Za-z0-9+/]+=*$') { throw 'Expected the generated local password file' }
+    $env:ConnectionStrings__AiTestLab = "Host=127.0.0.1;Port=55432;Database=aitestlab_dev;Username=aitestlab_local;Password=$password"
+    dotnet run --project src/AiTestLab.Api --no-launch-profile
+} finally {
+    $password = $null
+    $env:ConnectionStrings__AiTestLab = $null
+    $env:Storage__Provider = $null
+}
+```
+
+Stop the API with Ctrl+C. Start again without overrides for temporary in-memory storage. Missing or unknown provider names fail startup. PostgreSQL requires a reachable database with matching migration history and mapped columns. Apply migrations separately. No automatic migration or fallback occurs. Use a managed secret store and a separate least-privilege runtime role in deployment.
+
+See the [opt-in repository and HTTP checks](infrastructure-architecture.md#opt-in-postgresql-repository-and-http-tests) for the isolated test procedure.
+
+Use `docker compose stop postgres` when finished. Keep the named volume and password file.
