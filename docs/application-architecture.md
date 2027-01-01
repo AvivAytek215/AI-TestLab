@@ -62,6 +62,16 @@ Each run counts once. A measured run succeeds when every reading is within its i
 
 The controller forwards request cancellation to the scoped service and maps its result to `TestRunAnalyticsResponse`. The JSON fields are `totalRuns`, `successfulRuns`, `failedRuns`, `runsWithoutMeasurements`, `runsWithMeasurements` and `passRatePercentage`. The last field is present as JSON null when the denominator is zero.
 
+### Test run trends
+
+`GetTestRunTrendsService` validates the calendar period (day by default), trims a nonblank device ID for exact ordinal, case-sensitive matching and converts inclusive start bounds to UTC. Equal instants are valid. Reversed bounds and undefined periods are rejected. Omitted filters impose no restriction or default time window.
+
+`ITestRunTrendsReader` filters in storage before grouping each run by its UTC start instant. Buckets begin at midnight UTC daily, on Mondays or on the first of each month. Each ends just before the next begins. Even a partial period retains its calendar start with zero offset. Readers return populated buckets only, oldest first, or an empty immutable array for no matches.
+
+Each bucket follows the analytics rules above. Measured runs pass if all readings are within inclusive limits and fail if any reading is outside. Empty runs neither pass nor fail. `RunsWithMeasurements = SuccessfulRuns + FailedRuns` and `TotalRuns = RunsWithMeasurements + RunsWithoutMeasurements`. The rate is null without measured runs, otherwise `(double)SuccessfulRuns / RunsWithMeasurements * 100d` without rounding.
+
+Application forwards the series without loading aggregates or history pages. Snapshot consistency depends on the future storage reader. Per-run synchronization alone cannot ensure a single snapshot across runs. Results are unpaginated, so a future API may need explicit range limits for large series.
+
 ### Test run repository contract
 
 `ITestRunRepository` accepts an optional cancellation token on each operation. `AddAsync` stores a new run. `GetByIdAsync` returns the matching run or `null`. `MutateAsync<TResult>` serializes callbacks for the same run and returns the callback's non-null reference result. A missing ID skips the callback and returns `null`.
