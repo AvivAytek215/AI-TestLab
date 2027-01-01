@@ -53,15 +53,7 @@ public sealed class TestRunsController : ControllerBase
         [FromQuery, Range(1, int.MaxValue)] int pageNumber = 1,
         [FromQuery, Range(1, 100)] int pageSize = 25)
     {
-        // MVC binds blank optional parameters to null. Only omitted filters are unrestricted.
-        if (Request.Query.ContainsKey(nameof(deviceId)) && string.IsNullOrWhiteSpace(deviceId))
-            ModelState.AddModelError(nameof(deviceId), "A non-blank device identifier is required.");
-        if (Request.Query.ContainsKey(nameof(startedAtFrom)) && startedAtFrom is null)
-            ModelState.AddModelError(nameof(startedAtFrom), "Supply a valid start timestamp.");
-        if (Request.Query.ContainsKey(nameof(startedAtTo)) && startedAtTo is null)
-            ModelState.AddModelError(nameof(startedAtTo), "Supply a valid end timestamp.");
-        if (startedAtFrom > startedAtTo)
-            ModelState.AddModelError(nameof(startedAtFrom), "The lower bound cannot follow the upper bound.");
+        ValidateRunFilters(deviceId, startedAtFrom, startedAtTo);
         if (!ModelState.IsValid)
             return ValidationProblem(ModelState);
 
@@ -71,6 +63,31 @@ public sealed class TestRunsController : ControllerBase
             [.. page.Items.Select(item => new TestRunHistoryItemResponse(
                 item.Id, item.DeviceId, item.StartedAt, item.HasMeasurements, item.IsSuccessful))],
             page.PageNumber, page.PageSize, page.TotalCount));
+    }
+
+    /// <summary>Summarizes all matching runs without pagination.</summary>
+    /// <param name="analytics">The scoped analytics use case.</param>
+    /// <param name="deviceId">An optional exact, case-sensitive device identifier.</param>
+    /// <param name="startedAtFrom">Inclusive lower bound on the start instant.</param>
+    /// <param name="startedAtTo">Inclusive upper bound on the start instant.</param>
+    /// <returns>Run counts and the unrounded pass rate among measured runs, or a validation problem.</returns>
+    [HttpGet("analytics")]
+    [ProducesResponseType<TestRunAnalyticsResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<TestRunAnalyticsResponse>> GetAnalytics(
+        [FromServices] GetTestRunAnalyticsService analytics,
+        [FromQuery] string? deviceId = null,
+        [FromQuery] DateTimeOffset? startedAtFrom = null,
+        [FromQuery] DateTimeOffset? startedAtTo = null)
+    {
+        ValidateRunFilters(deviceId, startedAtFrom, startedAtTo);
+        if (!ModelState.IsValid)
+            return ValidationProblem(ModelState);
+
+        var result = await analytics.ExecuteAsync(new(deviceId, startedAtFrom, startedAtTo),
+            HttpContext.RequestAborted);
+        return Ok(new TestRunAnalyticsResponse(result.TotalRuns, result.SuccessfulRuns, result.FailedRuns,
+            result.RunsWithoutMeasurements, result.RunsWithMeasurements, result.PassRatePercentage));
     }
 
     /// <summary>Creates a test run for the specified device and start time.</summary>
@@ -173,6 +190,19 @@ public sealed class TestRunsController : ControllerBase
             summary.TestRunId, summary.TotalMeasurements, summary.PassedMeasurements,
             summary.FailedMeasurements, summary.PassRatePercentage, summary.HasMeasurements,
             summary.IsSuccessful, deviations));
+    }
+
+    private void ValidateRunFilters(string? deviceId, DateTimeOffset? startedAtFrom, DateTimeOffset? startedAtTo)
+    {
+        // MVC binds blank optional parameters to null. Only omitted filters are unrestricted.
+        if (Request.Query.ContainsKey(nameof(deviceId)) && string.IsNullOrWhiteSpace(deviceId))
+            ModelState.AddModelError(nameof(deviceId), "A non-blank device identifier is required.");
+        if (Request.Query.ContainsKey(nameof(startedAtFrom)) && startedAtFrom is null)
+            ModelState.AddModelError(nameof(startedAtFrom), "Supply a valid start timestamp.");
+        if (Request.Query.ContainsKey(nameof(startedAtTo)) && startedAtTo is null)
+            ModelState.AddModelError(nameof(startedAtTo), "Supply a valid end timestamp.");
+        if (startedAtFrom > startedAtTo)
+            ModelState.AddModelError(nameof(startedAtFrom), "The lower bound cannot follow the upper bound.");
     }
 
     private static AddMeasurementResponse ToResponse(Measurement measurement) =>

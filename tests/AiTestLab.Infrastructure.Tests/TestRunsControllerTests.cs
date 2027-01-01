@@ -42,6 +42,8 @@ public class TestRunsControllerTests
             builder.Services.AddSingleton(repository);
         if (repository is ITestRunHistoryReader history)
             builder.Services.AddSingleton(history);
+        if (repository is ITestRunAnalyticsReader analytics)
+            builder.Services.AddSingleton(analytics);
         builder.Services.AddControllers().AddApplicationPart(typeof(TestRunsController).Assembly);
         var app = builder.Build();
         app.MapControllers();
@@ -405,15 +407,17 @@ public class TestRunsControllerTests
         Assert.True(token.IsCancellationRequested);
     }
 
-    /// <summary>A history request forwards the client disconnect token to its reader.</summary>
-    [Fact]
-    public async Task History_ClientCancellationReachesReader()
+    /// <summary>History and analytics forward client disconnects to the selected reader.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("/analytics")]
+    public async Task CollectionQueries_ClientCancellationReachesReader(string suffix)
     {
         var pending = new PendingOperation();
         await using var app = await StartApiAsync(pending);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var source = new CancellationTokenSource();
-        var request = client.GetAsync(Route, source.Token);
+        var request = client.GetAsync(Route + suffix, source.Token);
         var timeout = TimeSpan.FromSeconds(10);
         await pending.Started.Task.WaitAsync(timeout);
         source.Cancel();
@@ -512,7 +516,81 @@ public class TestRunsControllerTests
         Assert.NotEmpty(problem.Errors[query.Split('=')[0]]);
     }
 
-    private sealed class PendingOperation : ITestRunRepository, ITestRunHistoryReader
+    /// <summary>Analytics shares the history store and counts all matching runs regardless of page size.</summary>
+    [Fact]
+    public async Task Analytics_ReturnsAllOutcomesAndFiltersByInstant()
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string path = Route + "/analytics";
+        var empty = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(new[] { "failedRuns", "passRatePercentage", "runsWithMeasurements",
+            "runsWithoutMeasurements", "successfulRuns", "totalRuns" },
+            empty.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("passRatePercentage").ValueKind);
+        Assert.Equal(0L, empty.GetProperty("totalRuns").GetInt64());
+
+        async Task AddRun(string deviceId, DateTimeOffset startedAt, double? value)
+        {
+            using var created = await client.PostAsJsonAsync(Route, new { deviceId, startedAt });
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            if (value is null)
+                return;
+            var run = await created.Content.ReadFromJsonAsync<CreateTestRunResponse>();
+            Assert.NotNull(run);
+            using var added = await client.PostAsJsonAsync($"{Route}/{run.Id}/measurements",
+                new { type = "Voltage", value, unit = "V", allowedMin = 4, allowedMax = 6 });
+            Assert.Equal(HttpStatusCode.Created, added.StatusCode);
+        }
+
+        var start = Request.StartedAt.AddTicks(7);
+        var end = start.AddTicks(2).ToOffset(TimeSpan.FromHours(-4));
+        await AddRun("Sensor", start, 4);
+        await AddRun("Sensor", start.AddTicks(1), 3);
+        await AddRun("Sensor", end, 7);
+        await AddRun("Sensor", end, null);
+        await AddRun("sensor", start, null);
+        await AddRun("Sensor", start.AddTicks(-1), null);
+        await AddRun("Sensor", end.AddTicks(1), null);
+
+        var all = await client.GetFromJsonAsync<TestRunAnalyticsResponse>(path);
+        Assert.NotNull(all);
+        Assert.Equal(new TestRunAnalyticsResponse(7, 1, 2, 4, 3, 1d / 3 * 100d), all);
+        var history = await client.GetFromJsonAsync<TestRunHistoryResponse>(Route + "?pageSize=1");
+        Assert.NotNull(history);
+        Assert.Single(history.Items);
+        Assert.Equal(all.TotalRuns, history.TotalCount);
+        var filters = $"?deviceId=%20Sensor%20&startedAtFrom={Uri.EscapeDataString(start.ToString("O"))}" +
+            $"&startedAtTo={Uri.EscapeDataString(end.ToString("O"))}";
+        using var response = await client.GetAsync(path + filters);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var filtered = await response.Content.ReadFromJsonAsync<TestRunAnalyticsResponse>();
+        Assert.Equal(new TestRunAnalyticsResponse(4, 1, 2, 1, 3, 1d / 3 * 100d), filtered);
+        var unmeasured = await client.GetFromJsonAsync<TestRunAnalyticsResponse>(path + "?deviceId=sensor");
+        Assert.Equal(new TestRunAnalyticsResponse(1, 0, 0, 1, 0, null), unmeasured);
+    }
+
+    /// <summary>Invalid analytics filters produce field-specific validation problems.</summary>
+    [Theory]
+    [InlineData("deviceId=")]
+    [InlineData("deviceId=%20%09")]
+    [InlineData("startedAtFrom=")]
+    [InlineData("startedAtTo=%20")]
+    [InlineData("startedAtFrom=invalid")]
+    [InlineData("startedAtTo=2026-02-30T00:00:00Z")]
+    [InlineData("startedAtFrom=2026-01-01T10:00:00-03:00&startedAtTo=2026-01-01T11:00:00Z")]
+    public async Task Analytics_InvalidQueryReturnsValidationProblem(string query)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.GetAsync($"{Route}/analytics?{query}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.NotEmpty(problem.Errors[query.Split('=')[0]]);
+    }
+
+    private sealed class PendingOperation : ITestRunRepository, ITestRunHistoryReader, ITestRunAnalyticsReader
     {
         /// <inheritdoc />
         public Task<TResult?> MutateAsync<TResult>(
@@ -522,6 +600,10 @@ public class TestRunsControllerTests
         /// <inheritdoc />
         public async Task<TestRunHistoryPage> ReadAsync(TestRunHistoryQuery query, CancellationToken cancellationToken) =>
             await WaitAsync<TestRunHistoryPage>(cancellationToken) ?? throw new TimeoutException();
+
+        /// <inheritdoc />
+        public async Task<TestRunAnalyticsResult> ReadAsync(TestRunAnalyticsQuery query, CancellationToken cancellationToken) =>
+            await WaitAsync<TestRunAnalyticsResult>(cancellationToken) ?? throw new TimeoutException();
 
         internal TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

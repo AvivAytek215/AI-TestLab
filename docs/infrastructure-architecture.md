@@ -22,7 +22,7 @@ Only runs on the selected page require status evaluation. The reader uses `Mutat
 
 ### In-memory test run analytics
 
-`InMemoryTestRunAnalyticsReader` is stateless between calls and can share the singleton lifetime of the repository used for writes. It has no runtime registration yet. Each request scans immutable metadata once, applying ordinal device equality and inclusive instant bounds without pagination. For each match, `MutateAsync` captures both Domain flags under one gate and releases it before counting the run. Checked 64-bit counts distinguish successful, failed and empty runs. Only measured runs contribute to the unrounded pass rate, which is null when none have measurements.
+`InMemoryTestRunAnalyticsReader` is a singleton that uses the same repository instance as history and writes. Each request scans immutable metadata once, applying ordinal device equality and inclusive instant bounds without pagination. For each match, `MutateAsync` captures both Domain flags under one gate and releases it before counting the run. Checked 64-bit counts distinguish successful, failed and empty runs. Only measured runs contribute to the unrounded pass rate, which is null when none have measurements.
 
 Each classification is consistent with cooperating writes. The aggregate spans multiple instants, and concurrent additions may or may not appear. Direct changes through live references bypass the gate. Cancellation interrupts gate waits and is checked between runs.
 
@@ -50,7 +50,7 @@ Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17
 
 ## API storage selection
 
-The host requires exactly `InMemory` (explicitly selected in appsettings.json) or `PostgreSql` for `Storage:Provider`. The parameterless test registration uses memory. Only PostgreSQL requires `ConnectionStrings:AiTestLab`, a singleton EF context factory and a scoped repository. Both paths register the same scoped use cases, including `GetTestRunHistoryService` for `GET /api/testruns`.
+The host requires exactly `InMemory` (explicitly selected in appsettings.json) or `PostgreSql` for `Storage:Provider`. The parameterless test registration uses memory. Only PostgreSQL requires `ConnectionStrings:AiTestLab`, a singleton EF context factory and a scoped repository. Both paths register the same scoped use cases, including `GetTestRunHistoryService` for `GET /api/testruns` and `GetTestRunAnalyticsService` for `GET /api/testruns/analytics`.
 
 Before accepting requests, the PostgreSQL host opens a connection, compares applied migration IDs with the complete expected sequence and checks required column names, PostgreSQL types and nullability. Failures abort startup without changing the schema or falling back to memory. These checks do not audit constraints, indexes or write privileges. See [local setup](local-postgresql.md) for secure configuration and separate schema checks.
 
@@ -80,7 +80,7 @@ SQL limits the parent rows before checking for measurements and out-of-range val
 
 PostgreSQL returns one row of 64-bit counts, including zeros for an empty set. Successful runs equal measured runs minus failed runs. Empty runs equal total runs minus measured runs and neither pass nor fail. C# returns null for the pass rate when no runs have readings. Otherwise it computes `(double)successfulRuns / runsWithMeasurements * 100d` without rounding.
 
-All counts share one statement snapshot without an explicit transaction or row locks. Later calls can see newer commits. Only counts cross the database boundary, but broad filters can scan many runs and proving that a run passed can require checking every reading. The reader has no API registration yet.
+All counts share one statement snapshot without an explicit transaction or row locks. Later calls can see newer commits. Only counts cross the database boundary, but broad filters can scan many runs and proving that a run passed can require checking every reading. The scoped analytics reader uses the same singleton context factory as the PostgreSQL repository and history reader.
 
 ### Opt-in PostgreSQL repository and HTTP tests
 

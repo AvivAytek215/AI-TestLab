@@ -58,7 +58,9 @@ Each run counts once. A measured run succeeds when every reading is within its i
 - `RunsWithMeasurements = SuccessfulRuns + FailedRuns`
 - `PassRatePercentage` is null when no run has measurements, including when nothing matches. Otherwise readers compute `(double)SuccessfulRuns / RunsWithMeasurements * 100d` in that order. This follows the existing double-precision analysis convention. Apply no explicit rounding until display.
 
-This contract has no storage implementation, HTTP endpoint or runtime registration yet.
+`GET /api/testruns/analytics` returns HTTP 200 for all matching runs without pagination. It accepts the same optional `deviceId`, `startedAtFrom` and `startedAtTo` filters as history. Blank supplied filters, malformed dates and reversed intervals return HTTP 400 validation problem details. The literal route takes precedence over `GET /api/testruns/{id}`. Use `GET /api/testruns/{id}/analysis` for a single run.
+
+The controller forwards request cancellation to the scoped service and maps its result to `TestRunAnalyticsResponse`. The JSON fields are `totalRuns`, `successfulRuns`, `failedRuns`, `runsWithoutMeasurements`, `runsWithMeasurements` and `passRatePercentage`. The last field is present as JSON null when the denominator is zero.
 
 ### Test run repository contract
 

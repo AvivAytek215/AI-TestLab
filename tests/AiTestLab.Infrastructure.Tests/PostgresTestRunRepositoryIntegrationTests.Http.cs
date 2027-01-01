@@ -165,6 +165,41 @@ public sealed partial class PostgresTestRunRepositoryIntegrationTests
         Assert.Equal(expected.TotalCount, beyond.TotalCount);
     }
 
+    /// <summary>Committed API writes produce the same analytics in a fresh host and the direct reader.</summary>
+    [LocalPostgresFact]
+    public async Task Http_AnalyticsMatchesReaderAcrossHosts()
+    {
+        var path = $"{Route}/analytics?deviceId={Uri.EscapeDataString(_run.DeviceId)}";
+        await using (var first = await BuildHostAsync())
+        {
+            using var writer = await StartClientAsync(first);
+            Assert.Equal(new TestRunAnalyticsResponse(0, 0, 0, 0, 0, null),
+                await writer.GetFromJsonAsync<TestRunAnalyticsResponse>(path));
+            await CreateAsync(writer);
+            await AppendAsync(writer, 5);
+            Assert.Equal(new TestRunAnalyticsResponse(1, 1, 0, 0, 1, 100d),
+                await writer.GetFromJsonAsync<TestRunAnalyticsResponse>(path));
+            await AppendAsync(writer, 7);
+        }
+
+        var reader = new PostgresTestRunAnalyticsReader(new Factory(_connection));
+        var expected = await reader.ReadAsync(new(_run.DeviceId, _run.StartedAt, _run.StartedAt));
+        Assert.Equal(1L, expected.FailedRuns);
+        await using var second = await BuildHostAsync();
+        using var client = await StartClientAsync(second);
+        var instant = Uri.EscapeDataString(_run.StartedAt.ToString("O"));
+        using var response = await client.GetAsync($"{path}&startedAtFrom={instant}&startedAtTo={instant}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var actual = await response.Content.ReadFromJsonAsync<TestRunAnalyticsResponse>();
+        Assert.Equal(new TestRunAnalyticsResponse(expected.TotalRuns, expected.SuccessfulRuns, expected.FailedRuns,
+            expected.RunsWithoutMeasurements, expected.RunsWithMeasurements, expected.PassRatePercentage), actual);
+
+        using var invalid = await client.GetAsync(path + "&startedAtFrom=invalid");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        var problem = await invalid.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(problem.GetProperty("errors").TryGetProperty("startedAtFrom", out _));
+    }
+
     /// <summary>Overlapping requests to one parent persist both generated measurement IDs.</summary>
     [LocalPostgresFact]
     public async Task Http_ConcurrentAppendsArePreserved()
