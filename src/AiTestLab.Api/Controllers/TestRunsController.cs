@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using AiTestLab.Api.Contracts;
 using AiTestLab.Application.UseCases;
 using AiTestLab.Domain.Entities;
@@ -31,6 +32,45 @@ public sealed class TestRunsController : ControllerBase
         _measurementService = measurementService;
         _analysisService = analysisService;
         _deviationService = deviationService;
+    }
+
+    /// <summary>Lists run summaries newest first, with ascending IDs for equal start instants.</summary>
+    /// <param name="history">The scoped history use case.</param>
+    /// <param name="deviceId">An optional exact, case-sensitive device identifier.</param>
+    /// <param name="startedAtFrom">Inclusive lower bound on the start instant.</param>
+    /// <param name="startedAtTo">Inclusive upper bound on the start instant.</param>
+    /// <param name="pageNumber">The one-based page number.</param>
+    /// <param name="pageSize">The number of runs per page, from 1 to 100.</param>
+    /// <returns>A page with its unpaged count, or a validation problem.</returns>
+    [HttpGet]
+    [ProducesResponseType<TestRunHistoryResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<TestRunHistoryResponse>> GetHistory(
+        [FromServices] GetTestRunHistoryService history,
+        [FromQuery] string? deviceId = null,
+        [FromQuery] DateTimeOffset? startedAtFrom = null,
+        [FromQuery] DateTimeOffset? startedAtTo = null,
+        [FromQuery, Range(1, int.MaxValue)] int pageNumber = 1,
+        [FromQuery, Range(1, 100)] int pageSize = 25)
+    {
+        // MVC binds blank optional parameters to null. Only omitted filters are unrestricted.
+        if (Request.Query.ContainsKey(nameof(deviceId)) && string.IsNullOrWhiteSpace(deviceId))
+            ModelState.AddModelError(nameof(deviceId), "A non-blank device identifier is required.");
+        if (Request.Query.ContainsKey(nameof(startedAtFrom)) && startedAtFrom is null)
+            ModelState.AddModelError(nameof(startedAtFrom), "Supply a valid start timestamp.");
+        if (Request.Query.ContainsKey(nameof(startedAtTo)) && startedAtTo is null)
+            ModelState.AddModelError(nameof(startedAtTo), "Supply a valid end timestamp.");
+        if (startedAtFrom > startedAtTo)
+            ModelState.AddModelError(nameof(startedAtFrom), "The lower bound cannot follow the upper bound.");
+        if (!ModelState.IsValid)
+            return ValidationProblem(ModelState);
+
+        var page = await history.ExecuteAsync(new(deviceId, startedAtFrom, startedAtTo, pageNumber, pageSize),
+            HttpContext.RequestAborted);
+        return Ok(new TestRunHistoryResponse(
+            [.. page.Items.Select(item => new TestRunHistoryItemResponse(
+                item.Id, item.DeviceId, item.StartedAt, item.HasMeasurements, item.IsSuccessful))],
+            page.PageNumber, page.PageSize, page.TotalCount));
     }
 
     /// <summary>Creates a test run for the specified device and start time.</summary>

@@ -91,11 +91,23 @@ public sealed class StorageRegistrationTests
         services.AddTestRunServices(Settings(provider, "Host=127.0.0.1;Database=unused"));
         var registration = Assert.Single(services, d => d.ServiceType == typeof(ITestRunRepository));
         Assert.Equal(lifetime, registration.Lifetime);
+        Assert.Equal(lifetime, Assert.Single(services, d => d.ServiceType == typeof(ITestRunHistoryReader)).Lifetime);
         using var root = services.BuildServiceProvider(validateScopes: true);
         using var scope = root.CreateScope();
-        Assert.IsType(implementation, scope.ServiceProvider.GetRequiredService<ITestRunRepository>());
+        var repository = scope.ServiceProvider.GetRequiredService<ITestRunRepository>();
+        Assert.IsType(implementation, repository);
+        var reader = scope.ServiceProvider.GetRequiredService<ITestRunHistoryReader>();
+        if (provider == "InMemory")
+        {
+            Assert.Same(root.GetRequiredService<InMemoryTestRunRepository>(), repository);
+            Assert.IsType<InMemoryTestRunHistoryReader>(reader);
+        }
+        else
+        {
+            Assert.IsType<PostgresTestRunHistoryReader>(reader);
+        }
         Assert.Equal(provider == "PostgreSql", root.GetService<IDbContextFactory<AiTestLabDbContext>>() != null);
-        foreach (var type in new[] { typeof(CreateTestRunService), typeof(GetTestRunService),
+        foreach (var type in new[] { typeof(CreateTestRunService), typeof(GetTestRunService), typeof(GetTestRunHistoryService),
             typeof(AddMeasurementService), typeof(TestRunAnalysisService), typeof(MeasurementDeviationAnalysisService) })
         {
             Assert.Equal(ServiceLifetime.Scoped, Assert.Single(services, d => d.ServiceType == type).Lifetime);

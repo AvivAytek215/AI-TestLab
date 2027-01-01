@@ -40,6 +40,8 @@ public class TestRunsControllerTests
         builder.Services.AddTestRunServices();
         if (repository is not null)
             builder.Services.AddSingleton(repository);
+        if (repository is ITestRunHistoryReader history)
+            builder.Services.AddSingleton(history);
         builder.Services.AddControllers().AddApplicationPart(typeof(TestRunsController).Assembly);
         var app = builder.Build();
         app.MapControllers();
@@ -403,12 +405,123 @@ public class TestRunsControllerTests
         Assert.True(token.IsCancellationRequested);
     }
 
-    private sealed class PendingOperation : ITestRunRepository
+    /// <summary>A history request forwards the client disconnect token to its reader.</summary>
+    [Fact]
+    public async Task History_ClientCancellationReachesReader()
+    {
+        var pending = new PendingOperation();
+        await using var app = await StartApiAsync(pending);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var source = new CancellationTokenSource();
+        var request = client.GetAsync(Route, source.Token);
+        var timeout = TimeSpan.FromSeconds(10);
+        await pending.Started.Task.WaitAsync(timeout);
+        source.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(timeout));
+        await pending.Canceled.Task.WaitAsync(timeout);
+    }
+
+    /// <summary>History exposes only ordered summaries, with inclusive filters and exact original offsets.</summary>
+    [Fact]
+    public async Task History_FiltersAndPagesSharedRuns()
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var empty = await client.GetFromJsonAsync<TestRunHistoryResponse>(Route);
+        Assert.NotNull(empty);
+        Assert.True(empty.Items.IsEmpty);
+        Assert.Equal((1, 25, 0L), (empty.PageNumber, empty.PageSize, empty.TotalCount));
+
+        async Task<Guid> CreateRun(string deviceId, DateTimeOffset startedAt)
+        {
+            using var response = await client.PostAsJsonAsync(Route, new { deviceId, startedAt });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var run = await response.Content.ReadFromJsonAsync<CreateTestRunResponse>();
+            Assert.NotNull(run);
+            return run.Id;
+        }
+
+        var start = Request.StartedAt.AddTicks(7);
+        var end = start.AddTicks(1).ToOffset(TimeSpan.FromHours(-4));
+        var first = await CreateRun("Sensor A", start);
+        var second = await CreateRun("Sensor A", start);
+        var latest = await CreateRun("Sensor A", end);
+        await CreateRun("sensor a", end);
+        await CreateRun("Sensor A2", start);
+        await CreateRun("Sensor A", start.AddTicks(-1));
+        await CreateRun("Sensor A", end.AddTicks(1));
+        using var pass = await client.PostAsJsonAsync($"{Route}/{first}/measurements", Reading);
+        using var fail = await client.PostAsJsonAsync($"{Route}/{latest}/measurements",
+            new { type = "Voltage", value = 7, unit = "V", allowedMin = 4, allowedMax = 6 });
+        Assert.Equal(HttpStatusCode.Created, pass.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, fail.StatusCode);
+
+        var path = $"{Route}?deviceId=%20Sensor%20A%20&startedAtFrom={Uri.EscapeDataString(start.ToString("O"))}" +
+            $"&startedAtTo={end.UtcDateTime:O}&pageSize=2";
+        using var result = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        var json = await result.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(new[] { "items", "pageNumber", "pageSize", "totalCount" },
+            json.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "deviceId", "hasMeasurements", "id", "isSuccessful", "startedAt" },
+            json.GetProperty("items")[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        var page = json.Deserialize<TestRunHistoryResponse>(JsonSerializerOptions.Web);
+        Assert.NotNull(page);
+        Assert.Equal((1, 2, 3L), (page.PageNumber, page.PageSize, page.TotalCount));
+        Assert.Equal(2, page.Items.Length);
+        var next = await client.GetFromJsonAsync<TestRunHistoryResponse>(path + "&pageNumber=2");
+        Assert.NotNull(next);
+        Assert.Equal((2, 2, 3L), (next.PageNumber, next.PageSize, next.TotalCount));
+        var items = page.Items.Add(Assert.Single(next.Items));
+        Assert.Equal(new[] { latest }.Concat(new[] { first, second }.Order()), items.Select(item => item.Id));
+        Assert.All(items, item =>
+        {
+            Assert.Equal("Sensor A", item.DeviceId);
+            Assert.True((item.Id == latest ? end : start).EqualsExact(item.StartedAt));
+            Assert.Equal(item.Id != second, item.HasMeasurements);
+            Assert.Equal(item.Id == first, item.IsSuccessful);
+        });
+        var beyond = await client.GetFromJsonAsync<TestRunHistoryResponse>(path + "&pageNumber=3");
+        Assert.NotNull(beyond);
+        Assert.True(beyond.Items.IsEmpty);
+        Assert.Equal(3L, beyond.TotalCount);
+    }
+
+    /// <summary>Invalid or blank supplied filters and pagination produce field-specific problems.</summary>
+    [Theory]
+    [InlineData("pageNumber=0")]
+    [InlineData("pageNumber=abc")]
+    [InlineData("pageSize=0")]
+    [InlineData("pageSize=101")]
+    [InlineData("pageSize=")]
+    [InlineData("deviceId=")]
+    [InlineData("deviceId=%20%09")]
+    [InlineData("startedAtFrom=")]
+    [InlineData("startedAtTo=%20")]
+    [InlineData("startedAtFrom=invalid")]
+    [InlineData("startedAtTo=2026-02-30T00:00:00Z")]
+    [InlineData("startedAtFrom=2026-03-01T12:00:00Z&startedAtTo=2026-03-01T11:00:00Z")]
+    public async Task History_InvalidQueryReturnsValidationProblem(string query)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.GetAsync($"{Route}?{query}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.NotEmpty(problem.Errors[query.Split('=')[0]]);
+    }
+
+    private sealed class PendingOperation : ITestRunRepository, ITestRunHistoryReader
     {
         /// <inheritdoc />
         public Task<TResult?> MutateAsync<TResult>(
             Guid id, Func<TestRun, TResult> mutation, CancellationToken cancellationToken = default)
             where TResult : class => WaitAsync<TResult>(cancellationToken);
+
+        /// <inheritdoc />
+        public async Task<TestRunHistoryPage> ReadAsync(TestRunHistoryQuery query, CancellationToken cancellationToken) =>
+            await WaitAsync<TestRunHistoryPage>(cancellationToken) ?? throw new TimeoutException();
 
         internal TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -15,7 +15,9 @@ public static class TestRunServiceCollectionExtensions
     /// <returns>The same collection for further configuration.</returns>
     public static IServiceCollection AddTestRunServices(this IServiceCollection services)
     {
-        services.AddSingleton<ITestRunRepository, InMemoryTestRunRepository>();
+        services.AddSingleton<InMemoryTestRunRepository>();
+        services.AddSingleton<ITestRunRepository>(provider => provider.GetRequiredService<InMemoryTestRunRepository>());
+        services.AddSingleton<ITestRunHistoryReader, InMemoryTestRunHistoryReader>();
         return services.AddUseCases();
     }
 
@@ -43,6 +45,7 @@ public static class TestRunServiceCollectionExtensions
 
                 services.AddDbContextFactory<AiTestLabDbContext>(options => options.UseNpgsql(connection));
                 services.AddScoped<ITestRunRepository, PostgresTestRunRepository>();
+                services.AddScoped<ITestRunHistoryReader, PostgresTestRunHistoryReader>();
                 return services.AddUseCases();
             default:
                 throw new InvalidOperationException("Storage:Provider must be InMemory or PostgreSql.");
@@ -53,6 +56,7 @@ public static class TestRunServiceCollectionExtensions
     {
         services.AddScoped<CreateTestRunService>();
         services.AddScoped<GetTestRunService>();
+        services.AddScoped<GetTestRunHistoryService>();
         services.AddScoped<AddMeasurementService>();
         services.AddScoped<TestRunAnalysisService>();
         services.AddScoped<MeasurementDeviationAnalysisService>();

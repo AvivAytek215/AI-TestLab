@@ -6,6 +6,7 @@ using AiTestLab.Api.Contracts;
 using AiTestLab.Api.Controllers;
 using AiTestLab.Domain.Entities;
 using AiTestLab.Domain.ValueObjects;
+using AiTestLab.Infrastructure.Repositories;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -126,6 +127,42 @@ public sealed partial class PostgresTestRunRepositoryIntegrationTests
             new MeasurementDeviationResponse(passing.Id, "Voltage", "V", true, "None", 0, 0),
             new MeasurementDeviationResponse(failing.Id, "Voltage", "V", false, "AboveMaximum", 1, 50)
         }, analysis.Deviations);
+    }
+
+    /// <summary>A fresh API host returns the same persisted history as the direct PostgreSQL reader.</summary>
+    [LocalPostgresFact]
+    public async Task Http_HistoryMatchesReaderAcrossHosts()
+    {
+        await using (var first = await BuildHostAsync())
+        {
+            using var writer = await StartClientAsync(first);
+            await CreateAsync(writer);
+            await AppendAsync(writer, 5);
+            await AppendAsync(writer, 7);
+        }
+
+        var reader = new PostgresTestRunHistoryReader(new Factory(_connection));
+        var expected = await reader.ReadAsync(new(_run.DeviceId, _run.StartedAt, _run.StartedAt, PageSize: 1));
+        var stored = Assert.Single(expected.Items);
+        await using var second = await BuildHostAsync();
+        using var client = await StartClientAsync(second);
+        var instant = Uri.EscapeDataString(_run.StartedAt.ToString("O"));
+        var path = $"{Route}?deviceId={Uri.EscapeDataString(_run.DeviceId)}&startedAtFrom={instant}" +
+            $"&startedAtTo={instant}&pageSize=1";
+        using var response = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadFromJsonAsync<TestRunHistoryResponse>();
+        Assert.NotNull(page);
+        Assert.Equal((expected.PageNumber, expected.PageSize, expected.TotalCount),
+            (page.PageNumber, page.PageSize, page.TotalCount));
+        var item = Assert.Single(page.Items);
+        Assert.Equal(new TestRunHistoryItemResponse(stored.Id, stored.DeviceId, stored.StartedAt,
+            stored.HasMeasurements, stored.IsSuccessful), item);
+        Assert.True(_run.StartedAt.EqualsExact(item.StartedAt));
+        var beyond = await client.GetFromJsonAsync<TestRunHistoryResponse>(path + "&pageNumber=2");
+        Assert.NotNull(beyond);
+        Assert.True(beyond.Items.IsEmpty);
+        Assert.Equal(expected.TotalCount, beyond.TotalCount);
     }
 
     /// <summary>Overlapping requests to one parent persist both generated measurement IDs.</summary>

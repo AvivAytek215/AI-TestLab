@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers the creation, retrieval, measurement recording and analysis services as scoped, so each HTTP request gets its own instance when needed.
+`AiTestLab.Application` is a .NET 10 class library. It references only `AiTestLab.Domain` and has no external package dependencies. The API registers the creation, retrieval, history, measurement recording and analysis services as scoped, so each HTTP request gets its own instance when needed.
 
 ### Create a test run
 
@@ -38,11 +38,15 @@ Outside the range, zero width makes the percentage undefined (`null`). Each metr
 
 ### Test run history
 
-`GetTestRunHistoryService` validates a one-based page (default size 25, maximum 100) and delegates to `ITestRunHistoryReader`. This separate read contract lets storage project summaries without loading aggregates through `ITestRunRepository`. No provider or HTTP route is registered yet.
+`GetTestRunHistoryService` validates a one-based page (default size 25, maximum 100) and delegates to `ITestRunHistoryReader`. This separate read contract lets storage project summaries without loading aggregates through `ITestRunRepository`.
+
+`GET /api/testruns` accepts optional `deviceId`, `startedAtFrom`, `startedAtTo`, `pageNumber` (default 1) and `pageSize` (default 25). Use ISO 8601 timestamps and encode a positive offset's plus sign as `%2B`. For example, `GET /api/testruns?deviceId=Sensor%20A&startedAtFrom=2026-01-01T00:00:00Z&pageSize=10`. Blank supplied filters, malformed dates, reversed bounds and invalid pagination return HTTP 400 validation problem details. The controller forwards request cancellation.
+
+HTTP 200 returns `items`, `pageNumber`, `pageSize` and `totalCount`. Each item contains only `id`, `deviceId`, `startedAt`, `hasMeasurements` and `isSuccessful`.
 
 Null filters are unrestricted. Trim a supplied device ID, reject blanks and match exactly with case preserved. Both date bounds are inclusive UTC instants. Return the original start offset. Storage counts all matches before paging and orders by start instant descending, then run ID ascending. A page beyond the end remains empty with the full count. Compute offsets using 64-bit arithmetic.
 
-A run succeeds only when it has measurements and none are outside their inclusive limits. A future PostgreSQL reader can page parents first and use `EXISTS` for readings and `NOT EXISTS` for violations without materializing measurements. Concurrent writes can change the count between statements. Use one read-only Repeatable Read transaction for the count and page so both see the same snapshot. Separate page requests can still shift under writes.
+A run succeeds only when it has measurements and none are outside their inclusive limits. The PostgreSQL reader pages parents first and uses `EXISTS` for readings and `NOT EXISTS` for violations without materializing measurements. It uses one read-only Repeatable Read transaction for the count and page so both see the same snapshot. Separate page requests can still shift under writes.
 
 ### Test run repository contract
 

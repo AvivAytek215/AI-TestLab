@@ -16,7 +16,7 @@ Only callers using `MutateAsync` on the same repository instance cooperate. Dict
 
 ### In-memory test run history
 
-`InMemoryTestRunHistoryReader` requires the same concrete repository instance used for writes. It has no independent store or API registration. It scans immutable metadata once, matches normalized device IDs ordinally and applies inclusive instant bounds. It counts matches before pagination and sorts by descending start instant, then ascending GUID. It preserves the recorded offset.
+`InMemoryTestRunHistoryReader` requires the same concrete repository instance used for writes. The singleton reader and the `ITestRunRepository` registration resolve the same concrete singleton, including through the parameterless registration used by tests. It scans immutable metadata once, matches normalized device IDs ordinally and applies inclusive instant bounds. It counts matches before pagination and sorts by descending start instant, then ascending GUID. It preserves the recorded offset.
 
 Only runs on the selected page require status evaluation. The reader uses `MutateAsync` one run at a time to copy both Domain flags into immutable summaries. Cooperating appends cannot interleave with that copy. Direct writes through live references still bypass synchronization. Count and page membership use the same scan, but concurrent additions may or may not appear and statuses can reflect different instants. There is no global snapshot.
 
@@ -44,7 +44,7 @@ Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17
 
 ## API storage selection
 
-The host requires exactly `InMemory` (explicitly selected in appsettings.json) or `PostgreSql` for `Storage:Provider`. The parameterless test registration uses memory. Only PostgreSQL requires `ConnectionStrings:AiTestLab`, a singleton EF context factory and a scoped repository. Both paths register the same scoped use cases.
+The host requires exactly `InMemory` (explicitly selected in appsettings.json) or `PostgreSql` for `Storage:Provider`. The parameterless test registration uses memory. Only PostgreSQL requires `ConnectionStrings:AiTestLab`, a singleton EF context factory and a scoped repository. Both paths register the same scoped use cases, including `GetTestRunHistoryService` for `GET /api/testruns`.
 
 Before accepting requests, the PostgreSQL host opens a connection, compares applied migration IDs with the complete expected sequence and checks required column names, PostgreSQL types and nullability. Failures abort startup without changing the schema or falling back to memory. These checks do not audit constraints, indexes or write privileges. See [local setup](local-postgresql.md) for secure configuration and separate schema checks.
 
@@ -62,7 +62,7 @@ Cancellation is observed during lock waits and database work, before and after t
 
 ### PostgreSQL test run history
 
-`PostgresTestRunHistoryReader` uses an operation-local context and a read-only Repeatable Read transaction. The count and page see the same committed snapshot without locking run rows. A new request gets a new snapshot, so concurrent inserts can shift page boundaries. No history endpoint or runtime registration is included yet.
+`PostgresTestRunHistoryReader` uses an operation-local context and a read-only Repeatable Read transaction. The count and page see the same committed snapshot without locking run rows. A new request gets a new snapshot, so concurrent inserts can shift page boundaries. The scoped history reader and scoped repository share the existing singleton context factory.
 
 Both parameterized queries use exact `COLLATE "C"` device equality and inclusive UTC tick bounds. PostgreSQL orders newest first, then by native UUID ascending. Canonical UUID bytes sort like the unsigned fields in .NET `Guid.CompareTo`. Comparing little-endian `Guid.ToByteArray()` output would give a different order. The reader restores the original offset after paging.
 
