@@ -66,6 +66,17 @@ public sealed class InMemoryTestRunRepository : ITestRunRepository
         }
     }
 
+    /// <summary>Enumerates immutable run metadata without exposing entries or reading measurements.</summary>
+    /// <remarks>Concurrent additions may appear during enumeration. Existing entries are never removed.</remarks>
+    internal IEnumerable<(Guid Id, string DeviceId, DateTimeOffset StartedAt)> EnumerateRunMetadata()
+    {
+        foreach (var pair in _runs)
+        {
+            var run = pair.Value.Run;
+            yield return (run.Id, run.DeviceId, run.StartedAt);
+        }
+    }
+
     private sealed class Entry(TestRun run)
     {
         internal TestRun Run { get; } = run;

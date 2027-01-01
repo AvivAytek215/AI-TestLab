@@ -14,6 +14,12 @@ Entries are never removed or replaced. The semaphore lives with its entry and be
 
 Only callers using `MutateAsync` on the same repository instance cooperate. Dictionary lookups are safe, but original and retrieved references allow direct writes and unsynchronized reads of live measurements. The test run GET captures both status flags and a copy of the measurement list under the same per-run semaphore as measurement writers. Later appends cannot change that snapshot. Direct mutations through live references can still race with the copy. Locking a lookup alone cannot protect later access. Preventing bypass would require changing ownership of added runs and returning snapshots from reads.
 
+### In-memory test run history
+
+`InMemoryTestRunHistoryReader` requires the same concrete repository instance used for writes. It has no independent store or API registration. It scans immutable metadata once, matches normalized device IDs ordinally and applies inclusive instant bounds. It counts matches before pagination and sorts by descending start instant, then ascending GUID. It preserves the recorded offset.
+
+Only runs on the selected page require status evaluation. The reader uses `MutateAsync` one run at a time to copy both Domain flags into immutable summaries. Cooperating appends cannot interleave with that copy. Direct writes through live references still bypass synchronization. Count and page membership use the same scan, but concurrent additions may or may not appear and statuses can reflect different instants. There is no global snapshot.
+
 ## Responsibilities and dependencies
 
 Infrastructure implements storage operations behind contracts defined by the [Application layer](application-architecture.md). This keeps storage details separate from use cases and business rules.

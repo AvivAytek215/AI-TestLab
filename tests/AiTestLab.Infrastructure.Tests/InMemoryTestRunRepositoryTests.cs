@@ -1,3 +1,4 @@
+using AiTestLab.Application.Abstractions;
 using AiTestLab.Application.UseCases;
 using AiTestLab.Domain.Entities;
 using AiTestLab.Domain.ValueObjects;
@@ -233,6 +234,126 @@ public class InMemoryTestRunRepositoryTests
         Assert.NotNull(latest);
         Assert.False(latest.IsSuccessful);
         Assert.Equal(2, latest.Measurements.Count);
+    }
+
+    /// <summary>Readers see additions to their own repository only, including additions after construction.</summary>
+    [Fact]
+    public async Task History_SharesOnlyTheSuppliedStore()
+    {
+        Assert.Throws<ArgumentNullException>(() => new InMemoryTestRunHistoryReader(null!));
+        var reader = new InMemoryTestRunHistoryReader(_repository);
+        var empty = await reader.ReadAsync(new());
+        Assert.True(empty.Items.IsEmpty);
+        Assert.Equal((1, 25, 0L), (empty.PageNumber, empty.PageSize, empty.TotalCount));
+
+        await _repository.AddAsync(_run);
+        var item = Assert.Single((await reader.ReadAsync(new())).Items);
+        Assert.Equal(_run.Id, item.Id);
+        Assert.False(item.HasMeasurements);
+        Assert.False(item.IsSuccessful);
+        var other = new InMemoryTestRunHistoryReader(new InMemoryTestRunRepository());
+        Assert.Empty((await other.ReadAsync(new())).Items);
+    }
+
+    /// <summary>Exact device matching and inclusive instant bounds retain original offsets and tick precision.</summary>
+    [Fact]
+    public async Task History_FiltersBeforeCountingAndPreservesOffsets()
+    {
+        var service = new GetTestRunHistoryService(new InMemoryTestRunHistoryReader(_repository));
+        var start = DateTimeOffset.UnixEpoch.AddTicks(7);
+        var end = start.AddHours(1);
+        var first = new TestRun("  Sensor  ", start.ToOffset(TimeSpan.FromHours(5)));
+        var last = new TestRun("Sensor", end.ToOffset(TimeSpan.FromHours(-4)));
+        await _repository.AddAsync(first);
+        await _repository.AddAsync(last);
+        await _repository.AddAsync(new("Sensor", start.AddTicks(-1)));
+        await _repository.AddAsync(new("Sensor", end.AddTicks(1)));
+        await _repository.AddAsync(new("sensor", start));
+        await _repository.AddAsync(new("Sensor A", end));
+
+        var page = await service.ExecuteAsync(new(" Sensor ", start, end));
+        Assert.Equal(2L, page.TotalCount);
+        Assert.Equal(new[] { last.Id, first.Id }, page.Items.Select(item => item.Id));
+        Assert.True(last.StartedAt.EqualsExact(page.Items[0].StartedAt));
+        Assert.True(first.StartedAt.EqualsExact(page.Items[1].StartedAt));
+        Assert.All(page.Items, item => Assert.Equal("Sensor", item.DeviceId));
+        Assert.Equal(3L, (await service.ExecuteAsync(new("Sensor", StartedAtFrom: start))).TotalCount);
+        Assert.Equal(3L, (await service.ExecuteAsync(new("Sensor", StartedAtTo: end))).TotalCount);
+        Assert.Empty((await service.ExecuteAsync(new("SENSOR"))).Items);
+    }
+
+    /// <summary>Equal instants use Guid.CompareTo order across page boundaries regardless of insertion order.</summary>
+    [Fact]
+    public async Task History_PagesStableTiesAndHandlesExtremeOffsets()
+    {
+        var reader = new InMemoryTestRunHistoryReader(_repository);
+        var time = DateTimeOffset.UnixEpoch;
+        var ids = Enumerable.Range(1, 27).Select(i => new Guid(i * 255, 0, 0, new byte[8])).ToArray();
+        foreach (var id in ids.Reverse())
+            await _repository.AddAsync(TestRun.Restore(id, "A",
+                time.ToOffset(TimeSpan.FromHours(id == ids[25] ? 2 : -2))));
+
+        var first = await reader.ReadAsync(new());
+        var second = await reader.ReadAsync(new(PageNumber: 2));
+        Assert.Equal(ids.Take(25), first.Items.Select(item => item.Id));
+        Assert.Equal(ids.Skip(25), second.Items.Select(item => item.Id));
+        Assert.Equal((2, 25, 27L), (second.PageNumber, second.PageSize, second.TotalCount));
+        foreach (var number in new[] { 3, int.MaxValue })
+        {
+            var page = await reader.ReadAsync(new(PageNumber: number, PageSize: 100));
+            Assert.True(page.Items.IsEmpty);
+            Assert.Equal((number, 100, 27L), (page.PageNumber, page.PageSize, page.TotalCount));
+        }
+    }
+
+    /// <summary>A history read waits for an append and its status stays detached from later changes.</summary>
+    [Fact]
+    public async Task History_WaitsForWriterAndReturnsImmutableStatus()
+    {
+        var reader = new InMemoryTestRunHistoryReader(_repository);
+        var passing = new Measurement("Voltage", 5, "V", new MeasurementRange(4, 6));
+        Task<TestRunHistoryPage>? pending = null;
+        await WhileRunIsBusyAsync(() =>
+        {
+            pending = reader.ReadAsync(new());
+            Assert.False(pending.IsCompleted);
+            return Task.CompletedTask;
+        }, run => run.AddMeasurement(passing));
+
+        var snapshot = await pending!.WaitAsync(Timeout);
+        await new AddMeasurementService(_repository).ExecuteAsync(_run.Id, "Voltage", 7, "V", 4, 6).WaitAsync(Timeout);
+        var earlier = Assert.Single(snapshot.Items);
+        Assert.True(earlier.HasMeasurements);
+        Assert.True(earlier.IsSuccessful);
+        var current = Assert.Single((await reader.ReadAsync(new()).WaitAsync(Timeout)).Items);
+        Assert.True(current.HasMeasurements);
+        Assert.False(current.IsSuccessful);
+    }
+
+    /// <summary>Cancellation while waiting leaves the writer's gate intact and off-page runs remain accessible.</summary>
+    [Fact]
+    public async Task History_CancelsWaitWithoutHoldingOtherGates()
+    {
+        var reader = new InMemoryTestRunHistoryReader(_repository);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.ReadAsync(new(), new(true)));
+        var newer = new TestRun("Other", _run.StartedAt.AddTicks(1));
+        await _repository.AddAsync(newer);
+        await WhileRunIsBusyAsync(async () =>
+        {
+            using var source = new CancellationTokenSource();
+            var pending = reader.ReadAsync(new(), source.Token);
+            Assert.False(pending.IsCompleted);
+            var first = await reader.ReadAsync(new(PageSize: 1)).WaitAsync(Timeout);
+            Assert.Equal(newer.Id, Assert.Single(first.Items).Id);
+            source.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Timeout));
+            using var retry = new CancellationTokenSource();
+            var blocked = reader.ReadAsync(new(), retry.Token);
+            Assert.False(blocked.IsCompleted);
+            retry.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked.WaitAsync(Timeout));
+        });
+        Assert.Equal(2L, (await reader.ReadAsync(new()).WaitAsync(Timeout)).TotalCount);
     }
 
     private async Task WhileRunIsBusyAsync(Func<Task> probe, Action<TestRun>? beforeRelease = null)
