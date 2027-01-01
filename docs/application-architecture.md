@@ -76,6 +76,16 @@ Application forwards the series without loading aggregates or history pages. Sna
 
 HTTP 200 returns `granularity` as the canonical string `Day`, `Week` or `Month` and a `buckets` array, empty when nothing matches. Each bucket contains `bucketStartUtc` at zero offset and the six analytics fields with the same nullable pass rate.
 
+### AI-assisted diagnostics
+
+`DiagnoseTestRunService` rejects an empty GUID and uses `GetTestRunService` for one consistent snapshot. A missing run returns null. An empty run returns `InsufficientData`. Both passing and failing measured runs are eligible. More than 100 measurements or 16,384 combined UTF-16 code units across the device ID, types and units returns `InputTooLarge`. Neither skipped outcome calls the provider. Evidence is never truncated. These limits apply after snapshot retrieval and do not bound repository work or guarantee a particular model token count.
+
+After repository access ends, `ITestRunDiagnosticProvider` receives only immutable facts from that run, including the original timestamp offset, ordered readings, limits and Domain evaluation. No history or configuration is included. The provider cannot replace readings or evaluation fields. Its assessment and any hypotheses must each cite at least one measurement ID from this exact snapshot. A provider may offer no hypothesis. The report must match the run ID, include uncertainty notes and suggest at least one follow-up check. Each text field must be nonblank and at most 1,000 UTF-16 code units. At most ten hypotheses and ten checks are accepted.
+
+A valid response yields `Completed`. Invalid structure or evidence raises `InvalidDataException`. Cancellation is checked before lookup and around provider execution and forwarded to both operations. Errors propagate without fabricated conclusions. The service neither stores reports nor logs payloads.
+
+Evidence membership cannot establish that a claim is true. Treat all generated text, including numbers or apparent diagnoses, as untrusted advice requiring engineering verification. Use only the original snapshot for measured facts. Future Infrastructure adapters must separate untrusted device and measurement labels from instructions, limit requests and responses before transmission or parsing, and avoid logging secrets or full payloads. Neither labels nor generated text may authorize actions, change permissions or trigger tools. No provider is registered yet.
+
 ### Test run repository contract
 
 `ITestRunRepository` accepts an optional cancellation token on each operation. `AddAsync` stores a new run. `GetByIdAsync` returns the matching run or `null`. `MutateAsync<TResult>` serializes callbacks for the same run and returns the callback's non-null reference result. A missing ID skips the callback and returns `null`.

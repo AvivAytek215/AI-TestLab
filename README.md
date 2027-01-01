@@ -12,6 +12,7 @@ A failed test tells an engineer that a measurement fell outside an expected rang
 
 ### Current implementation
 
+- **AI Diagnostics Application Foundation** is implemented. The [diagnostic contracts and use case](docs/application-architecture.md#ai-assisted-diagnostics) are tested with a fake provider. External AI integration remains planned.
 - **AiTestLab.Api** provides test run creation, measurement recording, history, single-run analysis, aggregate analytics and UTC trends. See the [API contracts](docs/application-architecture.md).
 - **AiTestLab.Domain** is an independent .NET 10 class library with no project or package references. Domain entities and business rules are not yet implemented. See [Domain architecture](docs/domain-architecture.md) for dependency rules.
 
