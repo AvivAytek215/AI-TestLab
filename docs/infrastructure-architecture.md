@@ -74,6 +74,14 @@ Both parameterized queries use exact `COLLATE "C"` device equality and inclusive
 
 SQL limits the parent rows before checking for measurements and out-of-range values with `EXISTS` and `NOT EXISTS`. Only untracked summaries cross the database boundary. The total and offset are 64-bit. Exact counts, sorting and deep offsets can still be expensive on large histories.
 
+### PostgreSQL test run analytics
+
+`PostgresTestRunAnalyticsReader` creates a context per call. One parameterized statement filters all matching runs using exact `COLLATE "C"` device equality and inclusive UTC tick bounds. Null filters are unrestricted. Two `EXISTS` checks identify runs with readings and runs with any value strictly below its minimum or above its maximum. Multiple violations still count as one failed run.
+
+PostgreSQL returns one row of 64-bit counts, including zeros for an empty set. Successful runs equal measured runs minus failed runs. Empty runs equal total runs minus measured runs and neither pass nor fail. C# returns null for the pass rate when no runs have readings. Otherwise it computes `(double)successfulRuns / runsWithMeasurements * 100d` without rounding.
+
+All counts share one statement snapshot without an explicit transaction or row locks. Later calls can see newer commits. Only counts cross the database boundary, but broad filters can scan many runs and proving that a run passed can require checking every reading. The reader has no API registration yet.
+
 ### Opt-in PostgreSQL repository and HTTP tests
 
 Use the [local development cluster](local-postgresql.md) with the initial migration applied. The normal suite skips these tests. From the solution root, verify Docker targets the local development instance and set `AITESTLAB_PG_PASSWORD_FILE` as in the guide. Run the following in a dedicated PowerShell session.
