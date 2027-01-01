@@ -60,6 +60,14 @@ The synchronous callback runs once on a detached aggregate. Keep it short, avoid
 
 Cancellation is observed during lock waits and database work, before and after the callback and immediately before commit. It cannot interrupt synchronous code. Disposal rolls back uncommitted changes on cancellation or failure, unlike the live in-memory aggregate where earlier changes can survive an exception. Commit ignores request cancellation once initiated. Connection loss during commit can leave the outcome uncertain. The repository never replays callbacks.
 
+### PostgreSQL test run history
+
+`PostgresTestRunHistoryReader` uses an operation-local context and a read-only Repeatable Read transaction. The count and page see the same committed snapshot without locking run rows. A new request gets a new snapshot, so concurrent inserts can shift page boundaries. No history endpoint or runtime registration is included yet.
+
+Both parameterized queries use exact `COLLATE "C"` device equality and inclusive UTC tick bounds. PostgreSQL orders newest first, then by native UUID ascending. Canonical UUID bytes sort like the unsigned fields in .NET `Guid.CompareTo`. Comparing little-endian `Guid.ToByteArray()` output would give a different order. The reader restores the original offset after paging.
+
+SQL limits the parent rows before checking for measurements and out-of-range values with `EXISTS` and `NOT EXISTS`. Only untracked summaries cross the database boundary. The total and offset are 64-bit. Exact counts, sorting and deep offsets can still be expensive on large histories.
+
 ### Opt-in PostgreSQL repository and HTTP tests
 
 Use the [local development cluster](local-postgresql.md) with the initial migration applied. The normal suite skips these tests. From the solution root, verify Docker targets the local development instance and set `AITESTLAB_PG_PASSWORD_FILE` as in the guide. Run the following in a dedicated PowerShell session.

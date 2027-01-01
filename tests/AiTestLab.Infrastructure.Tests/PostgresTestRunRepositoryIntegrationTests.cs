@@ -20,6 +20,7 @@ public sealed partial class PostgresTestRunRepositoryIntegrationTests : IAsyncLi
         DateTimeOffset.UnixEpoch.AddTicks(7).ToOffset(TimeSpan.FromMinutes(-210)));
     private readonly NpgsqlConnection _connection = new();
     private bool _verified;
+    private readonly List<TestRun> _additionalRuns = [];
 
     /// <summary>Checks the local server identity on the same open connection used by every context.</summary>
     public async Task InitializeAsync()
@@ -44,7 +45,7 @@ public sealed partial class PostgresTestRunRepositoryIntegrationTests : IAsyncLi
         };
     }
 
-    /// <summary>Deletes only the committed fixture and its own readings, in one transaction.</summary>
+    /// <summary>Deletes only the committed fixtures and their own readings, in one transaction.</summary>
     public async Task DisposeAsync()
     {
         await using var connection = _connection;
@@ -53,14 +54,17 @@ public sealed partial class PostgresTestRunRepositoryIntegrationTests : IAsyncLi
 
         await using var context = new Factory(connection).CreateDbContext();
         await using var transaction = await context.Database.BeginTransactionAsync();
-        var fixture = context.TestRuns.Where(row => row.Id == _run.Id && row.DeviceId == _run.DeviceId);
-        if (!await fixture.AnyAsync())
-            return;
+        foreach (var run in _additionalRuns.Append(_run))
+        {
+            var fixture = context.TestRuns.Where(row => row.Id == run.Id && row.DeviceId == run.DeviceId);
+            if (!await fixture.AnyAsync())
+                continue;
 
-        var ids = _run.Measurements.Select(item => item.Id).ToArray();
-        await context.Measurements.Where(item => item.TestRunId == _run.Id && ids.Contains(item.Id))
-            .ExecuteDeleteAsync();
-        Assert.Equal(1, await fixture.ExecuteDeleteAsync());
+            var ids = run.Measurements.Select(item => item.Id).ToArray();
+            await context.Measurements.Where(item => item.TestRunId == run.Id && ids.Contains(item.Id))
+                .ExecuteDeleteAsync();
+            Assert.Equal(1, await fixture.ExecuteDeleteAsync());
+        }
         await transaction.CommitAsync();
     }
 
