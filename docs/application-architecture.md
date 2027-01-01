@@ -36,6 +36,14 @@ Outside the range, zero width makes the percentage undefined (`null`). Each metr
 
 `GET /api/testruns/{id}/analysis` forwards request cancellation to `GetTestRunService` and passes the same snapshot to both analysis services. HTTP 200 includes the summary and ordered `deviations`. The response maps directions to strings (`None`, `BelowMinimum`, `AboveMaximum`) and preserves null metrics. A malformed GUID returns a 400 validation problem under `id`. A missing run returns 404.
 
+### Test run history
+
+`GetTestRunHistoryService` validates a one-based page (default size 25, maximum 100) and delegates to `ITestRunHistoryReader`. This separate read contract lets storage project summaries without loading aggregates through `ITestRunRepository`. No provider or HTTP route is registered yet.
+
+Null filters are unrestricted. Trim a supplied device ID, reject blanks and match exactly with case preserved. Both date bounds are inclusive UTC instants. Return the original start offset. Storage counts all matches before paging and orders by start instant descending, then run ID ascending. A page beyond the end remains empty with the full count. Compute offsets using 64-bit arithmetic.
+
+A run succeeds only when it has measurements and none are outside their inclusive limits. A future PostgreSQL reader can page parents first and use `EXISTS` for readings and `NOT EXISTS` for violations without materializing measurements. Concurrent writes can change the count between statements. Use one read-only Repeatable Read transaction for the count and page so both see the same snapshot. Separate page requests can still shift under writes.
+
 ### Test run repository contract
 
 `ITestRunRepository` accepts an optional cancellation token on each operation. `AddAsync` stores a new run. `GetByIdAsync` returns the matching run or `null`. `MutateAsync<TResult>` serializes callbacks for the same run and returns the callback's non-null reference result. A missing ID skips the callback and returns `null`.
