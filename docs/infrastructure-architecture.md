@@ -90,6 +90,12 @@ PostgreSQL returns one row of 64-bit counts, including zeros for an empty set. S
 
 All counts share one statement snapshot without an explicit transaction or row locks. Later calls can see newer commits. Only counts cross the database boundary, but broad filters can scan many runs and proving that a run passed can require checking every reading. The scoped analytics reader uses the same singleton context factory as the PostgreSQL repository and history reader.
 
+### PostgreSQL test run trends
+
+`PostgresTestRunTrendsReader` applies exact device and inclusive UTC tick filters before grouping. Integer division by 864,000,000,000 gives whole days since Monday, 0001-01-01. Adding those days to a PostgreSQL date preserves the distinction between midnight and the preceding 100-nanosecond tick without time zone conversions. Subtracting the ISO weekday or day of month minus one finds Monday or the first of the month. Both extremes fit because the calculation never needs the following period. Each date becomes midnight at zero offset.
+
+One parameterized statement uses the analytics reader's two existence checks to count measured and failed runs per period. Successful runs equal measured minus failed, and empty runs equal total minus measured. C# calculates the same unrounded pass rate, null without measured runs. Only populated periods are buffered, oldest first. All buckets share one statement snapshot without row locks. Later reads can observe newer commits. Unbounded queries may inspect many runs and readings and buffer many daily summaries.
+
 ### Opt-in PostgreSQL repository and HTTP tests
 
 Use the [local development cluster](local-postgresql.md) with the initial migration applied. The normal suite skips these tests. From the solution root, verify Docker targets the local development instance and set `AITESTLAB_PG_PASSWORD_FILE` as in the guide. Run the following in a dedicated PowerShell session.
