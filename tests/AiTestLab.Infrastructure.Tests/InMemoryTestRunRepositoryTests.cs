@@ -356,6 +356,105 @@ public class InMemoryTestRunRepositoryTests
         Assert.Equal(2L, (await reader.ReadAsync(new()).WaitAsync(Timeout)).TotalCount);
     }
 
+    /// <summary>Every run counts once, including runs beyond the history page limit.</summary>
+    [Theory]
+    [InlineData(0, 0, 0, null)]
+    [InlineData(0, 0, 3, null)]
+    [InlineData(2, 0, 0, 100d)]
+    [InlineData(0, 2, 0, 0d)]
+    [InlineData(1, 2, 101, 1d / 3 * 100d)]
+    public async Task Analytics_CountsAllMatchingRuns(int passing, int failing, int empty, double? rate)
+    {
+        var reader = new InMemoryTestRunAnalyticsReader(_repository);
+        var total = passing + failing + empty;
+        for (var i = 0; i < total; i++)
+        {
+            var run = new TestRun("Sensor", DateTimeOffset.UnixEpoch);
+            if (i < passing + failing)
+            {
+                var range = new MeasurementRange(4, 6);
+                run.AddMeasurement(new Measurement("Voltage", 4, "V", range));
+                run.AddMeasurement(new Measurement("Voltage", i < passing ? 6 : 7, "V", range));
+            }
+            await _repository.AddAsync(run);
+        }
+
+        var result = await reader.ReadAsync(new());
+        Assert.Equal(new TestRunAnalyticsResult(total, passing, failing, empty, passing + failing, rate), result);
+    }
+
+    /// <summary>Only exact device matches within the inclusive instant interval contribute to totals.</summary>
+    [Fact]
+    public async Task Analytics_FiltersByDeviceAndInstant()
+    {
+        var service = new GetTestRunAnalyticsService(new InMemoryTestRunAnalyticsReader(_repository));
+        var start = DateTimeOffset.UnixEpoch.AddTicks(7);
+        var end = start.AddTicks(1);
+        await _repository.AddAsync(new("Sensor", start.ToOffset(TimeSpan.FromHours(5))));
+        await _repository.AddAsync(new("Sensor", end.ToOffset(TimeSpan.FromHours(-4))));
+        await _repository.AddAsync(new("sensor", start));
+        await _repository.AddAsync(new("Sensor A", end));
+        await _repository.AddAsync(new("Sensor", start.AddTicks(-1)));
+        await _repository.AddAsync(new("Sensor", end.AddTicks(1)));
+
+        var result = await service.ExecuteAsync(new(" Sensor ", start, end));
+        Assert.Equal(new TestRunAnalyticsResult(2, 0, 0, 2, 0, null), result);
+        Assert.Equal(3L, (await service.ExecuteAsync(new("Sensor", StartedAtFrom: start))).TotalRuns);
+        Assert.Equal(3L, (await service.ExecuteAsync(new("Sensor", StartedAtTo: end))).TotalRuns);
+        Assert.Equal(4L, (await service.ExecuteAsync(new(StartedAtFrom: start, StartedAtTo: end))).TotalRuns);
+        Assert.Equal(0L, (await service.ExecuteAsync(new("SENSOR"))).TotalRuns);
+    }
+
+    /// <summary>A pending read observes the completed append and leaves the shared run unchanged.</summary>
+    [Fact]
+    public async Task Analytics_WaitsForWriterAndReflectsLaterChangesOnNextRead()
+    {
+        var reader = new InMemoryTestRunAnalyticsReader(_repository);
+        var reading = new Measurement("Voltage", 5, "V", new MeasurementRange(4, 6));
+        Task<TestRunAnalyticsResult>? pending = null;
+        await WhileRunIsBusyAsync(() =>
+        {
+            pending = reader.ReadAsync(new());
+            Assert.False(pending.IsCompleted);
+            return Task.CompletedTask;
+        }, run => run.AddMeasurement(reading));
+
+        var first = await pending!.WaitAsync(Timeout);
+        Assert.Same(reading, Assert.Single(_run.Measurements));
+        await new AddMeasurementService(_repository).ExecuteAsync(_run.Id, "Voltage", 7, "V", 4, 6).WaitAsync(Timeout);
+        var latest = await reader.ReadAsync(new()).WaitAsync(Timeout);
+        Assert.Equal(new TestRunAnalyticsResult(1, 1, 0, 0, 1, 100d), first);
+        Assert.Equal(new TestRunAnalyticsResult(1, 0, 1, 0, 1, 0d), latest);
+        Assert.Equal(2, _run.MeasurementCount);
+    }
+
+    /// <summary>Cancellation skips pending classifications and cannot release another caller's gate.</summary>
+    [Fact]
+    public async Task Analytics_CancelsWaitAndLeavesRepositoryUsable()
+    {
+        var reader = new InMemoryTestRunAnalyticsReader(_repository);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.ReadAsync(new(), new(true)));
+        await _repository.AddAsync(new("Other", DateTimeOffset.UnixEpoch));
+        await WhileRunIsBusyAsync(async () =>
+        {
+            using var source = new CancellationTokenSource();
+            var pending = reader.ReadAsync(new(), source.Token);
+            Assert.False(pending.IsCompleted);
+            var independent = await reader.ReadAsync(new("Other")).WaitAsync(Timeout);
+            Assert.Equal(1L, independent.TotalRuns);
+            source.Cancel();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Timeout));
+            Assert.Equal(source.Token, error.CancellationToken);
+
+            using var retry = new CancellationTokenSource();
+            var blocked = reader.ReadAsync(new(_run.DeviceId), retry.Token);
+            Assert.False(blocked.IsCompleted);
+            retry.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked.WaitAsync(Timeout));
+        });
+        Assert.Equal(2L, (await reader.ReadAsync(new()).WaitAsync(Timeout)).TotalRuns);
+    }
+
     private async Task WhileRunIsBusyAsync(Func<Task> probe, Action<TestRun>? beforeRelease = null)
     {
         await _repository.AddAsync(_run);

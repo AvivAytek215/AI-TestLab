@@ -20,6 +20,12 @@ Only callers using `MutateAsync` on the same repository instance cooperate. Dict
 
 Only runs on the selected page require status evaluation. The reader uses `MutateAsync` one run at a time to copy both Domain flags into immutable summaries. Cooperating appends cannot interleave with that copy. Direct writes through live references still bypass synchronization. Count and page membership use the same scan, but concurrent additions may or may not appear and statuses can reflect different instants. There is no global snapshot.
 
+### In-memory test run analytics
+
+`InMemoryTestRunAnalyticsReader` is stateless between calls and can share the singleton lifetime of the repository used for writes. It has no runtime registration yet. Each request scans immutable metadata once, applying ordinal device equality and inclusive instant bounds without pagination. For each match, `MutateAsync` captures both Domain flags under one gate and releases it before counting the run. Checked 64-bit counts distinguish successful, failed and empty runs. Only measured runs contribute to the unrounded pass rate, which is null when none have measurements.
+
+Each classification is consistent with cooperating writes. The aggregate spans multiple instants, and concurrent additions may or may not appear. Direct changes through live references bypass the gate. Cancellation interrupts gate waits and is checked between runs.
+
 ## Responsibilities and dependencies
 
 Infrastructure implements storage operations behind contracts defined by the [Application layer](application-architecture.md). This keeps storage details separate from use cases and business rules.
