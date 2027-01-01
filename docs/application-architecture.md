@@ -48,6 +48,18 @@ Null filters are unrestricted. Trim a supplied device ID, reject blanks and matc
 
 A run succeeds only when it has measurements and none are outside their inclusive limits. The PostgreSQL reader pages parents first and uses `EXISTS` for readings and `NOT EXISTS` for violations without materializing measurements. It uses one read-only Repeatable Read transaction for the count and page so both see the same snapshot. Separate page requests can still shift under writes.
 
+### Test run analytics
+
+`GetTestRunAnalyticsService` delegates one unpaginated query to `ITestRunAnalyticsReader`. The reader aggregates all matching runs in storage. Application never fetches history pages or recalculates the result. Null filters are unrestricted. A supplied device ID must be nonblank and matches exactly using ordinal, case-sensitive comparison after trimming. Both start bounds are inclusive UTC instants. Equal instants are valid even with different offsets.
+
+Each run counts once. A measured run succeeds when every reading is within its inclusive limits and fails when any reading is outside. Empty runs neither pass nor fail. All counts are 64-bit integers.
+
+- `TotalRuns = SuccessfulRuns + FailedRuns + RunsWithoutMeasurements`
+- `RunsWithMeasurements = SuccessfulRuns + FailedRuns`
+- `PassRatePercentage` is null when no run has measurements, including when nothing matches. Otherwise readers compute `(double)SuccessfulRuns / RunsWithMeasurements * 100d` in that order. This follows the existing double-precision analysis convention. Apply no explicit rounding until display.
+
+This contract has no storage implementation, HTTP endpoint or runtime registration yet.
+
 ### Test run repository contract
 
 `ITestRunRepository` accepts an optional cancellation token on each operation. `AddAsync` stores a new run. `GetByIdAsync` returns the matching run or `null`. `MutateAsync<TResult>` serializes callbacks for the same run and returns the callback's non-null reference result. A missing ID skips the callback and returns `null`.
