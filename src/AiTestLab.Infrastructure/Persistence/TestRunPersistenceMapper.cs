@@ -24,21 +24,24 @@ internal static class TestRunPersistenceMapper
 
         foreach (var reading in run.Measurements)
         {
-            row.Measurements.Add(new MeasurementRow
-            {
-                TestRunId = run.Id,
-                Id = reading.Id,
-                Position = row.Measurements.Count,
-                Type = reading.Type,
-                Value = reading.Value,
-                Unit = reading.Unit,
-                AllowedMin = reading.AllowedRange.Min,
-                AllowedMax = reading.AllowedRange.Max
-            });
+            row.Measurements.Add(ToRow(run.Id, reading, row.Measurements.Count));
         }
 
         return row;
     }
+
+    /// <summary>Copies one reading at its assigned insertion position.</summary>
+    internal static MeasurementRow ToRow(Guid runId, Measurement reading, int position) => new()
+    {
+        TestRunId = runId,
+        Id = reading.Id,
+        Position = position,
+        Type = reading.Type,
+        Value = reading.Value,
+        Unit = reading.Unit,
+        AllowedMin = reading.AllowedRange.Min,
+        AllowedMax = reading.AllowedRange.Max
+    };
 
     /// <summary>Restores a run and replays all readings in contiguous zero-based position order.</summary>
     /// <param name="row">The run row with its complete measurement collection loaded.</param>

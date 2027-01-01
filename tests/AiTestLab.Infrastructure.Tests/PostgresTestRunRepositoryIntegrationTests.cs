@@ -1,4 +1,5 @@
 using System.Data.Common;
+using AiTestLab.Application.UseCases;
 using AiTestLab.Domain.Entities;
 using AiTestLab.Domain.ValueObjects;
 using AiTestLab.Infrastructure.Persistence;
@@ -123,6 +124,180 @@ public sealed class PostgresTestRunRepositoryIntegrationTests : IAsyncLifetime
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repository.AddAsync(_run, source.Token));
         Assert.True(source.IsCancellationRequested);
         Assert.Null(await repository.GetByIdAsync(_run.Id));
+    }
+
+    /// <summary>A missing parent skips the callback and releases the transaction.</summary>
+    [LocalPostgresFact]
+    public async Task MissingRun_SkipsCallback()
+    {
+        var repository = new PostgresTestRunRepository(new Factory(_connection));
+        Assert.Null(await repository.MutateAsync<string>(_run.Id, _ => throw new InvalidOperationException()));
+        await repository.AddAsync(_run);
+    }
+
+    /// <summary>Sequential commits preserve positions and values. Snapshot reads never save changes.</summary>
+    [LocalPostgresFact]
+    public async Task Appends_AreVisibleToFreshSnapshots()
+    {
+        var repository = new PostgresTestRunRepository(new Factory(_connection));
+        await repository.AddAsync(_run);
+        var reader = new GetTestRunService(new PostgresTestRunRepository(new Factory(_connection, new RejectSave())));
+        foreach (var value in new[] { 5d, 7d })
+        {
+            var reading = FixtureReading(value);
+            var result = await repository.MutateAsync(_run.Id, run =>
+            {
+                run.AddMeasurement(reading);
+                return reading;
+            });
+            Assert.Same(reading, result);
+            var snapshot = await reader.ExecuteAsync(_run.Id);
+            Assert.NotNull(snapshot);
+            Assert.True(_run.StartedAt.EqualsExact(snapshot.StartedAt));
+            Assert.Equal(_run.Measurements.Select(m => (m.Id, m.Value, m.AllowedRange)),
+                snapshot.Measurements.Select(m => (m.Id, m.Value, m.AllowedRange)));
+        }
+
+        await using var context = new Factory(_connection).CreateDbContext();
+        var rows = await context.Measurements.Where(m => m.TestRunId == _run.Id).OrderBy(m => m.Position)
+            .ToListAsync();
+        Assert.Equal(_run.Measurements.Select((m, i) => (m.Id, i)), rows.Select(m => (m.Id, m.Position)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.MutateAsync(_run.Id, run => run));
+    }
+
+    /// <summary>Callback failure, cancellation and a failed batch leave the run empty and unlocked.</summary>
+    [LocalPostgresFact]
+    public async Task FailedMutations_RollBackAndReleaseAccess()
+    {
+        var repository = new PostgresTestRunRepository(new Factory(_connection));
+        await repository.AddAsync(_run);
+        var first = FixtureReading(5);
+        var second = FixtureReading(6);
+        var failure = new InvalidOperationException("Callback failed");
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            repository.MutateAsync<string>(_run.Id, run =>
+            {
+                run.AddMeasurement(first);
+                throw failure;
+            })));
+
+        using var source = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repository.MutateAsync(_run.Id, run =>
+        {
+            run.AddMeasurement(first);
+            source.Cancel();
+            return first;
+        }, source.Token));
+
+        var broken = new PostgresTestRunRepository(new Factory(_connection, new DuplicatePosition()));
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => broken.MutateAsync(_run.Id, run =>
+        {
+            run.AddMeasurement(first);
+            run.AddMeasurement(second);
+            return second;
+        }));
+        Assert.Equal("IX_measurements_test_run_id_position",
+            Assert.IsType<PostgresException>(error.InnerException).ConstraintName);
+        var snapshot = await new GetTestRunService(repository).ExecuteAsync(_run.Id);
+        Assert.NotNull(snapshot);
+        Assert.Empty(snapshot.Measurements);
+    }
+
+    /// <summary>Independent writers serialize on the parent and the waiter reads the committed prefix.</summary>
+    [LocalPostgresFact]
+    public Task ConcurrentAppends_ObservePriorCommit() => ExerciseLockAsync(cancelWaiter: false);
+
+    /// <summary>Canceling a blocked writer skips its callback without interrupting the lock owner.</summary>
+    [LocalPostgresFact]
+    public Task CanceledWait_SkipsCallback() => ExerciseLockAsync(cancelWaiter: true);
+
+    private async Task ExerciseLockAsync(bool cancelWaiter)
+    {
+        // Each fixture owns a separate verified physical connection and its own cleanup identifiers.
+        var peer = new PostgresTestRunRepositoryIntegrationTests();
+        try
+        {
+            await peer.InitializeAsync();
+            var owner = new PostgresTestRunRepository(new Factory(_connection));
+            var writer = new PostgresTestRunRepository(new Factory(peer._connection));
+            await owner.AddAsync(_run);
+            await writer.AddAsync(peer._run);
+            var first = FixtureReading(4);
+            var second = FixtureReading(7);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            var holding = Task.Run(() => owner.MutateAsync(_run.Id, run =>
+            {
+                run.AddMeasurement(first);
+                entered.SetResult();
+                release.Wait(timeout.Token);
+                return first;
+            }, timeout.Token));
+            var calls = 0;
+            Task<Measurement?>? pending = null;
+            try
+            {
+                await entered.Task.WaitAsync(timeout.Token);
+                // An unrelated parent must remain accessible while the first callback is paused.
+                Assert.Equal(peer._run.DeviceId, await writer.MutateAsync(peer._run.Id,
+                    run => run.DeviceId, timeout.Token));
+                pending = writer.MutateAsync(_run.Id, run =>
+                {
+                    Interlocked.Increment(ref calls);
+                    Assert.Equal(first.Id, Assert.Single(run.Measurements).Id);
+                    run.AddMeasurement(second);
+                    return second;
+                }, waiting.Token);
+
+                // The owner connection is idle inside the callback. Observe the actual server wait.
+                await using var probe = new NpgsqlCommand(
+                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids(@pid))", _connection);
+                probe.Parameters.AddWithValue("pid", peer._connection.ProcessID);
+                while (await probe.ExecuteScalarAsync(timeout.Token) is not true)
+                    Assert.False(pending.IsCompleted);
+
+                Assert.Equal(0, Volatile.Read(ref calls));
+                if (cancelWaiter)
+                {
+                    waiting.Cancel();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(timeout.Token));
+                    Assert.False(timeout.IsCancellationRequested);
+                }
+            }
+            finally
+            {
+                release.Set();
+                await holding;
+                if (pending is not null && !pending.IsCanceled)
+                    await pending;
+            }
+
+            Assert.Equal(cancelWaiter ? 0 : 1, calls);
+            var stored = await owner.GetByIdAsync(_run.Id);
+            Assert.NotNull(stored);
+            Assert.Equal(_run.Measurements.Take(cancelWaiter ? 1 : 2).Select(m => m.Id),
+                stored.Measurements.Select(m => m.Id));
+        }
+        finally
+        {
+            await peer.DisposeAsync();
+        }
+    }
+
+    private Measurement FixtureReading(double value)
+    {
+        var reading = Voltage(value);
+        _run.AddMeasurement(reading);
+        return reading;
+    }
+
+    private sealed class RejectSave : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Snapshot reads must skip SaveChanges.");
     }
 
     private static Measurement Voltage(double value) => new("Voltage", value, "V", new MeasurementRange(4, 6));

@@ -29,15 +29,18 @@ public class PostgresTestRunRepositoryTests
             _repository.AddAsync(new("Sensor", DateTimeOffset.UnixEpoch), token));
         var read = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             _repository.GetByIdAsync(Guid.NewGuid(), token));
+        var mutation = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            _repository.MutateAsync(Guid.NewGuid(), run => run.DeviceId, token));
+        Assert.Equal(token, mutation.CancellationToken);
         Assert.Equal(token, write.CancellationToken);
         Assert.Equal(token, read.CancellationToken);
     }
 
-    /// <summary>Unsupported operations cannot execute a caller's callback.</summary>
+    /// <summary>A missing callback is rejected before opening a context.</summary>
     [Fact]
-    public Task MutateAsync_RejectsCallbacks() =>
-        Assert.ThrowsAsync<NotSupportedException>(() =>
-            _repository.MutateAsync<string>(Guid.NewGuid(), _ => throw new InvalidOperationException()));
+    public Task MutateAsync_RejectsNullCallback() =>
+        Assert.ThrowsAsync<ArgumentNullException>("mutation", () =>
+            _repository.MutateAsync<string>(Guid.NewGuid(), null!));
 
     private sealed class UnexpectedFactory : IDbContextFactory<AiTestLabDbContext>
     {

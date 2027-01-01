@@ -36,11 +36,15 @@ Model tests inspect metadata and generated SQL offline. The [local PostgreSQL 17
 
 `TestRunPersistenceMapper` copies a stable run into rows with zero-based positions, UTC ticks and the original signed offset in minutes. On reads the caller must supply every measurement. The mapper sorts by position, checks contiguous positions and parent IDs, then restores the exact timestamp and replays validated readings through `TestRun.AddMeasurement`. Invalid data, including labels that would change during normalization, fails the entire read with `InvalidDataException`. The mapper requires no EF tracking. A missing final row or unloaded collection cannot be detected from positions alone.
 
-## PostgreSQL repository (partial, not registered)
+## PostgreSQL repository (not registered)
 
 `PostgresTestRunRepository` uses a fresh factory-created context per call. `AddAsync` copies the stable aggregate and saves the entire graph in one transactional EF save. Only a PostgreSQL unique violation on `test_runs.PK_test_runs` becomes a duplicate-run error. `GetByIdAsync` explicitly loads every measurement ordered by position in one untracked query. Missing runs return null. Invalid rows fail restoration. Changes to a detached result are never saved automatically.
 
-`MutateAsync` throws `NotSupportedException`. Both snapshot reads and measurement recording require it, so the API must keep using the in-memory repository until the [transaction design](persistence-design.md) is implemented.
+The API still uses `InMemoryTestRunRepository`. PostgreSQL `MutateAsync` starts a Read Committed transaction and locks the parent with a parameterized `SELECT ... FOR UPDATE`. A missing parent skips the callback and returns null. A separate ordered measurement query after lock acquisition sees the previous writer's committed appends. Cooperating instances serialize on that run alone. The unique run/position index also rejects collisions, but direct writers must follow the same locking protocol.
+
+The synchronous callback runs once on a detached aggregate. Keep it short, avoid external effects and never retain or return the working run. The repository checks the original immutable measurement IDs in order and inserts only the suffix, starting at the original count. Snapshot callbacks take the same lock and skip saving. Results are returned only after commit.
+
+Cancellation is observed during lock waits and database work, before and after the callback and immediately before commit. It cannot interrupt synchronous code. Disposal rolls back uncommitted changes on cancellation or failure, unlike the live in-memory aggregate where earlier changes can survive an exception. Commit ignores request cancellation once initiated. Connection loss during commit can leave the outcome uncertain. The repository never replays callbacks.
 
 ### Opt-in PostgreSQL repository tests
 
