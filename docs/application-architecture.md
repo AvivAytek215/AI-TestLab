@@ -72,6 +72,10 @@ Each bucket follows the analytics rules above. Measured runs pass if all reading
 
 Application forwards the series without loading aggregates or history pages. Snapshot consistency depends on the future storage reader. Per-run synchronization alone cannot ensure a single snapshot across runs. Results are unpaginated, so a future API may need explicit range limits for large series.
 
+`GET /api/testruns/trends` accepts the analytics filters (`deviceId`, `startedAtFrom`, `startedAtTo`) and optional `granularity`. Only the names Day, Week and Month are accepted, ignoring case. Omission selects Day. Blank, numeric or unknown periods and invalid filters return HTTP 400 validation problem details. The controller forwards request cancellation to the scoped service.
+
+HTTP 200 returns `granularity` as the canonical string `Day`, `Week` or `Month` and a `buckets` array, empty when nothing matches. Each bucket contains `bucketStartUtc` at zero offset and the six analytics fields with the same nullable pass rate.
+
 ### Test run repository contract
 
 `ITestRunRepository` accepts an optional cancellation token on each operation. `AddAsync` stores a new run. `GetByIdAsync` returns the matching run or `null`. `MutateAsync<TResult>` serializes callbacks for the same run and returns the callback's non-null reference result. A missing ID skips the callback and returns `null`.

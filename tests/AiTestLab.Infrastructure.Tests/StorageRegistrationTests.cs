@@ -93,28 +93,32 @@ public sealed class StorageRegistrationTests
         Assert.Equal(lifetime, registration.Lifetime);
         Assert.Equal(lifetime, Assert.Single(services, d => d.ServiceType == typeof(ITestRunHistoryReader)).Lifetime);
         Assert.Equal(lifetime, Assert.Single(services, d => d.ServiceType == typeof(ITestRunAnalyticsReader)).Lifetime);
+        Assert.Equal(lifetime, Assert.Single(services, d => d.ServiceType == typeof(ITestRunTrendsReader)).Lifetime);
         using var root = services.BuildServiceProvider(validateScopes: true);
         using var scope = root.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<ITestRunRepository>();
         Assert.IsType(implementation, repository);
         var reader = scope.ServiceProvider.GetRequiredService<ITestRunHistoryReader>();
         var analytics = scope.ServiceProvider.GetRequiredService<ITestRunAnalyticsReader>();
+        var trends = scope.ServiceProvider.GetRequiredService<ITestRunTrendsReader>();
         if (provider == "InMemory")
         {
             Assert.Same(root.GetRequiredService<InMemoryTestRunRepository>(), repository);
             Assert.IsType<InMemoryTestRunHistoryReader>(reader);
             Assert.IsType<InMemoryTestRunAnalyticsReader>(analytics);
+            Assert.IsType<InMemoryTestRunTrendsReader>(trends);
         }
         else
         {
             Assert.IsType<PostgresTestRunHistoryReader>(reader);
             Assert.IsType<PostgresTestRunAnalyticsReader>(analytics);
+            Assert.IsType<PostgresTestRunTrendsReader>(trends);
             Assert.Equal(ServiceLifetime.Singleton,
                 Assert.Single(services, d => d.ServiceType == typeof(IDbContextFactory<AiTestLabDbContext>)).Lifetime);
         }
         Assert.Equal(provider == "PostgreSql", root.GetService<IDbContextFactory<AiTestLabDbContext>>() != null);
         foreach (var type in new[] { typeof(CreateTestRunService), typeof(GetTestRunService), typeof(GetTestRunHistoryService),
-            typeof(GetTestRunAnalyticsService), typeof(AddMeasurementService), typeof(TestRunAnalysisService), typeof(MeasurementDeviationAnalysisService) })
+            typeof(GetTestRunAnalyticsService), typeof(GetTestRunTrendsService), typeof(AddMeasurementService), typeof(TestRunAnalysisService), typeof(MeasurementDeviationAnalysisService) })
         {
             Assert.Equal(ServiceLifetime.Scoped, Assert.Single(services, d => d.ServiceType == type).Lifetime);
             Assert.NotNull(scope.ServiceProvider.GetRequiredService(type));

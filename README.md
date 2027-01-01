@@ -12,7 +12,7 @@ A failed test tells an engineer that a measurement fell outside an expected rang
 
 ### Current implementation
 
-- **AiTestLab.Api** provides test run creation, measurement recording, history, single-run analysis and aggregate analytics. See the [API contracts](docs/application-architecture.md).
+- **AiTestLab.Api** provides test run creation, measurement recording, history, single-run analysis, aggregate analytics and UTC trends. See the [API contracts](docs/application-architecture.md).
 - **AiTestLab.Domain** is an independent .NET 10 class library with no project or package references. Domain entities and business rules are not yet implemented. See [Domain architecture](docs/domain-architecture.md) for dependency rules.
 
 ### Planned features (not yet implemented)
@@ -45,6 +45,7 @@ dotnet run --project src/AiTestLab.Api/AiTestLab.Api.csproj --launch-profile htt
 
 Once the API is listening, try these URLs in a browser.
 
+- [Test run trends](http://localhost:5004/api/testruns/trends) groups matching runs by UTC day, week or month. Use `granularity=Week` for Monday starts. Names ignore case and default to `Day` when omitted.
 - [Test run analytics](http://localhost:5004/api/testruns/analytics) summarizes all matching runs. Optional filters are `deviceId`, `startedAtFrom` and `startedAtTo`. The pass rate is null when no matching runs have measurements.
 - [Sample weather forecast](http://localhost:5004/weatherforecast) returns a JSON array of generated forecasts.
 - [OpenAPI document](http://localhost:5004/openapi/v1.json) describes the API in JSON and is available in Development.

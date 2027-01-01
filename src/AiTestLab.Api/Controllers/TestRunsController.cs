@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using AiTestLab.Api.Contracts;
+using AiTestLab.Application.Abstractions;
 using AiTestLab.Application.UseCases;
 using AiTestLab.Domain.Entities;
 using Microsoft.AspNetCore.Mvc;
@@ -88,6 +89,41 @@ public sealed class TestRunsController : ControllerBase
             HttpContext.RequestAborted);
         return Ok(new TestRunAnalyticsResponse(result.TotalRuns, result.SuccessfulRuns, result.FailedRuns,
             result.RunsWithoutMeasurements, result.RunsWithMeasurements, result.PassRatePercentage));
+    }
+
+    /// <summary>Returns populated UTC periods in chronological order for all matching runs.</summary>
+    /// <param name="trends">The scoped trends use case.</param>
+    /// <param name="deviceId">An optional exact, case-sensitive device identifier.</param>
+    /// <param name="startedAtFrom">Inclusive lower bound on the start instant.</param>
+    /// <param name="startedAtTo">Inclusive upper bound on the start instant.</param>
+    /// <param name="granularity">Day (default), Week or Month, ignoring case. Numbers are invalid.</param>
+    [HttpGet("trends")]
+    [ProducesResponseType<TestRunTrendsResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<TestRunTrendsResponse>> GetTrends(
+        [FromServices] GetTestRunTrendsService trends,
+        [FromQuery] string? deviceId = null,
+        [FromQuery] DateTimeOffset? startedAtFrom = null,
+        [FromQuery] DateTimeOffset? startedAtTo = null,
+        [FromQuery] string? granularity = null)
+    {
+        ValidateRunFilters(deviceId, startedAtFrom, startedAtTo);
+        var period = TestRunTrendGranularity.Day;
+        if (Request.Query.ContainsKey(nameof(granularity)) &&
+            (!Enum.TryParse(granularity, ignoreCase: true, out period) ||
+             !string.Equals(granularity, period.ToString(), StringComparison.OrdinalIgnoreCase) ||
+             !Enum.IsDefined(period)))
+            ModelState.AddModelError(nameof(granularity), "Specify Day, Week or Month.");
+
+        if (!ModelState.IsValid)
+            return ValidationProblem(ModelState);
+
+        var result = await trends.ExecuteAsync(new(deviceId, startedAtFrom, startedAtTo, period),
+            HttpContext.RequestAborted);
+        return Ok(new TestRunTrendsResponse(result.Granularity.ToString(),
+            [.. result.Buckets.Select(b => new TestRunTrendBucketResponse(b.BucketStartUtc, b.TotalRuns,
+                b.SuccessfulRuns, b.FailedRuns, b.RunsWithoutMeasurements, b.RunsWithMeasurements,
+                b.PassRatePercentage))]));
     }
 
     /// <summary>Creates a test run for the specified device and start time.</summary>

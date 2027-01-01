@@ -19,6 +19,7 @@ public static class TestRunServiceCollectionExtensions
         services.AddSingleton<ITestRunRepository>(provider => provider.GetRequiredService<InMemoryTestRunRepository>());
         services.AddSingleton<ITestRunHistoryReader, InMemoryTestRunHistoryReader>();
         services.AddSingleton<ITestRunAnalyticsReader, InMemoryTestRunAnalyticsReader>();
+        services.AddSingleton<ITestRunTrendsReader, InMemoryTestRunTrendsReader>();
         return services.AddUseCases();
     }
 
@@ -48,6 +49,7 @@ public static class TestRunServiceCollectionExtensions
                 services.AddScoped<ITestRunRepository, PostgresTestRunRepository>();
                 services.AddScoped<ITestRunHistoryReader, PostgresTestRunHistoryReader>();
                 services.AddScoped<ITestRunAnalyticsReader, PostgresTestRunAnalyticsReader>();
+                services.AddScoped<ITestRunTrendsReader, PostgresTestRunTrendsReader>();
                 return services.AddUseCases();
             default:
                 throw new InvalidOperationException("Storage:Provider must be InMemory or PostgreSql.");
@@ -60,6 +62,7 @@ public static class TestRunServiceCollectionExtensions
         services.AddScoped<GetTestRunService>();
         services.AddScoped<GetTestRunHistoryService>();
         services.AddScoped<GetTestRunAnalyticsService>();
+        services.AddScoped<GetTestRunTrendsService>();
         services.AddScoped<AddMeasurementService>();
         services.AddScoped<TestRunAnalysisService>();
         services.AddScoped<MeasurementDeviationAnalysisService>();

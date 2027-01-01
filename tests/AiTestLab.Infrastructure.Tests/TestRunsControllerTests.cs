@@ -44,6 +44,8 @@ public class TestRunsControllerTests
             builder.Services.AddSingleton(history);
         if (repository is ITestRunAnalyticsReader analytics)
             builder.Services.AddSingleton(analytics);
+        if (repository is ITestRunTrendsReader trends)
+            builder.Services.AddSingleton(trends);
         builder.Services.AddControllers().AddApplicationPart(typeof(TestRunsController).Assembly);
         var app = builder.Build();
         app.MapControllers();
@@ -407,10 +409,11 @@ public class TestRunsControllerTests
         Assert.True(token.IsCancellationRequested);
     }
 
-    /// <summary>History and analytics forward client disconnects to the selected reader.</summary>
+    /// <summary>Collection queries forward client disconnects to the selected reader.</summary>
     [Theory]
     [InlineData("")]
     [InlineData("/analytics")]
+    [InlineData("/trends")]
     public async Task CollectionQueries_ClientCancellationReachesReader(string suffix)
     {
         var pending = new PendingOperation();
@@ -566,6 +569,13 @@ public class TestRunsControllerTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var filtered = await response.Content.ReadFromJsonAsync<TestRunAnalyticsResponse>();
         Assert.Equal(new TestRunAnalyticsResponse(4, 1, 2, 1, 3, 1d / 3 * 100d), filtered);
+
+        var trends = await client.GetFromJsonAsync<TestRunTrendsResponse>(Route + "/trends" + filters);
+        Assert.NotNull(trends);
+        Assert.Equal("Day", trends.Granularity);
+        Assert.Equal(new TestRunTrendBucketResponse(new DateTimeOffset(2026, 1, 5, 0, 0, 0, TimeSpan.Zero),
+            4, 1, 2, 1, 3, 1d / 3 * 100d), Assert.Single(trends.Buckets));
+
         var unmeasured = await client.GetFromJsonAsync<TestRunAnalyticsResponse>(path + "?deviceId=sensor");
         Assert.Equal(new TestRunAnalyticsResponse(1, 0, 0, 1, 0, null), unmeasured);
     }
@@ -590,7 +600,67 @@ public class TestRunsControllerTests
         Assert.NotEmpty(problem.Errors[query.Split('=')[0]]);
     }
 
-    private sealed class PendingOperation : ITestRunRepository, ITestRunHistoryReader, ITestRunAnalyticsReader
+    /// <summary>Named periods ignore case and return canonical names with sparse UTC buckets.</summary>
+    [Theory]
+    [InlineData("day", "Day", 7, 7)]
+    [InlineData("WeEk", "Week", 5, 6)]
+    [InlineData("MONTH", "Month", 1, 1)]
+    public async Task Trends_ReturnsNamedUtcPeriods(string input, string name, int januaryDay, int aprilDay)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var path = $"{Route}/trends?granularity={input}";
+        var empty = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(name, empty.GetProperty("granularity").GetString());
+        Assert.Equal(0, empty.GetProperty("buckets").GetArrayLength());
+
+        foreach (var month in new[] { 4, 1 })
+        {
+            var startedAt = new DateTimeOffset(2026, month, 8, 1, 0, 0, TimeSpan.FromHours(2));
+            using var created = await client.PostAsJsonAsync(Route, new { deviceId = "A", startedAt });
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        }
+
+        using var response = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var buckets = json.GetProperty("buckets");
+        Assert.Equal(2, buckets.GetArrayLength());
+        for (var i = 0; i < 2; i++)
+        {
+            var start = new DateTimeOffset(2026, 1 + i * 3, i == 0 ? januaryDay : aprilDay, 0, 0, 0, TimeSpan.Zero);
+            Assert.True(start.EqualsExact(buckets[i].GetProperty("bucketStartUtc").GetDateTimeOffset()));
+            Assert.Equal(1L, buckets[i].GetProperty("runsWithoutMeasurements").GetInt64());
+            Assert.Equal(JsonValueKind.Null, buckets[i].GetProperty("passRatePercentage").ValueKind);
+        }
+    }
+
+    /// <summary>Supplied invalid filters and unnamed periods produce field-specific validation problems.</summary>
+    [Theory]
+    [InlineData("granularity=")]
+    [InlineData("granularity=%20")]
+    [InlineData("granularity=Year")]
+    [InlineData("granularity=0")]
+    [InlineData("granularity=1")]
+    [InlineData("granularity=2")]
+    [InlineData("granularity=99")]
+    [InlineData("granularity=Day,Week")]
+    [InlineData("deviceId=%20")]
+    [InlineData("startedAtFrom=")]
+    [InlineData("startedAtTo=invalid")]
+    [InlineData("startedAtFrom=2026-01-01T10:00:00-03:00&startedAtTo=2026-01-01T11:00:00Z")]
+    public async Task Trends_InvalidQueryReturnsValidationProblem(string query)
+    {
+        await using var app = await StartApiAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.GetAsync($"{Route}/trends?{query}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.NotEmpty(problem.Errors[query.Split('=')[0]]);
+    }
+
+    private sealed class PendingOperation : ITestRunRepository, ITestRunHistoryReader, ITestRunAnalyticsReader, ITestRunTrendsReader
     {
         /// <inheritdoc />
         public Task<TResult?> MutateAsync<TResult>(
@@ -604,6 +674,9 @@ public class TestRunsControllerTests
         /// <inheritdoc />
         public async Task<TestRunAnalyticsResult> ReadAsync(TestRunAnalyticsQuery query, CancellationToken cancellationToken) =>
             await WaitAsync<TestRunAnalyticsResult>(cancellationToken) ?? throw new TimeoutException();
+
+        public async Task<TestRunTrendsResult> ReadAsync(TestRunTrendsQuery query, CancellationToken cancellationToken) =>
+            await WaitAsync<TestRunTrendsResult>(cancellationToken) ?? throw new TimeoutException();
 
         internal TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

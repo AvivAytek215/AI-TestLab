@@ -64,6 +64,8 @@ Before accepting requests, the PostgreSQL host opens a connection, compares appl
 
 The API runs this check before starting the HTTP server. Only the validation context uses a silent EF logger because connection diagnostics can include server and database names before an exception reaches the caller. Expected failures write one fixed diagnostic to standard error and return exit code 1. Request-time EF logging is unchanged.
 
+The scoped `GetTestRunTrendsService` serves `GET /api/testruns/trends`. The singleton in-memory trends reader shares the repository used for writes, history and analytics. The scoped PostgreSQL trends reader uses the existing singleton context factory.
+
 ## PostgreSQL repository
 
 `PostgresTestRunRepository` uses a fresh factory-created context per call. `AddAsync` copies the stable aggregate and saves the entire graph in one transactional EF save. Only a PostgreSQL unique violation on `test_runs.PK_test_runs` becomes a duplicate-run error. `GetByIdAsync` explicitly loads every measurement ordered by position in one untracked query. Missing runs return null. Invalid rows fail restoration. Changes to a detached result are never saved automatically.

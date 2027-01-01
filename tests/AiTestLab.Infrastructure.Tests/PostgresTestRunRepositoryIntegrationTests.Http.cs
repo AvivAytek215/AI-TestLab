@@ -4,6 +4,7 @@ using System.Text.Json;
 using AiTestLab.Api;
 using AiTestLab.Api.Contracts;
 using AiTestLab.Api.Controllers;
+using AiTestLab.Application.Abstractions;
 using AiTestLab.Domain.Entities;
 using AiTestLab.Domain.ValueObjects;
 using AiTestLab.Infrastructure.Repositories;
@@ -198,6 +199,54 @@ public sealed partial class PostgresTestRunRepositoryIntegrationTests
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         var problem = await invalid.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(problem.GetProperty("errors").TryGetProperty("startedAtFrom", out _));
+    }
+
+    /// <summary>Committed HTTP writes straddling UTC midnight agree with storage in a fresh host.</summary>
+    [LocalPostgresFact]
+    public async Task Http_TrendsMatchReaderAcrossHosts()
+    {
+        var path = $"{Route}/trends?deviceId={Uri.EscapeDataString(_run.DeviceId)}";
+        var boundary = new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await using (var first = await BuildHostAsync())
+        {
+            using var writer = await StartClientAsync(first);
+            _run = new TestRun(_run.DeviceId, boundary.AddTicks(-1).ToOffset(TimeSpan.FromHours(2)));
+            await CreateAsync(writer);
+            await AppendAsync(writer, 5);
+            _additionalRuns.Add(_run);
+            _run = new TestRun(_run.DeviceId, boundary.ToOffset(TimeSpan.FromHours(-4)));
+            await CreateAsync(writer);
+            await AppendAsync(writer, 7);
+            var daily = await writer.GetFromJsonAsync<TestRunTrendsResponse>(path);
+            Assert.NotNull(daily);
+            Assert.Equal(2, daily.Buckets.Length);
+        }
+
+        await using var second = await BuildHostAsync();
+        using var client = await StartClientAsync(second);
+        var reader = new PostgresTestRunTrendsReader(new Factory(_connection));
+        foreach (var period in Enum.GetValues<TestRunTrendGranularity>())
+        {
+            var expected = await reader.ReadAsync(new(_run.DeviceId, Granularity: period));
+            var actual = await client.GetFromJsonAsync<TestRunTrendsResponse>($"{path}&granularity={period}");
+            Assert.NotNull(actual);
+            Assert.Equal(period.ToString(), actual.Granularity);
+            Assert.Equal(2, actual.Buckets.Length);
+            Assert.Equal(1L, actual.Buckets[0].SuccessfulRuns);
+            Assert.Equal(1L, actual.Buckets[1].FailedRuns);
+            Assert.True(boundary.EqualsExact(actual.Buckets[1].BucketStartUtc));
+            Assert.Equal(expected.Buckets.Select(b => new TestRunTrendBucketResponse(b.BucketStartUtc,
+                b.TotalRuns, b.SuccessfulRuns, b.FailedRuns, b.RunsWithoutMeasurements,
+                b.RunsWithMeasurements, b.PassRatePercentage)), actual.Buckets);
+        }
+
+        foreach (var filter in new[] { "granularity=1", "startedAtTo=invalid" })
+        {
+            using var invalid = await client.GetAsync($"{path}&{filter}");
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            var problem = await invalid.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(problem.GetProperty("errors").TryGetProperty(filter.Split('=')[0], out _));
+        }
     }
 
     /// <summary>Overlapping requests to one parent persist both generated measurement IDs.</summary>
